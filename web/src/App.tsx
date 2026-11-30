@@ -17,6 +17,7 @@ import {
   RefreshCw,
   Route,
   Search,
+  Settings,
   Share2,
   ShieldCheck,
   X,
@@ -25,6 +26,11 @@ import {
 import {
   api,
   ApiError,
+  getActiveApiBase,
+  isDemoMode,
+  isLiveServerConfigured,
+  saveCustomApiBase,
+  setDemoMode,
   type Application,
   type ApplicationDetail,
   type DriverStatus
@@ -43,6 +49,8 @@ declare global {
       startTracking: (rideId: string, accessToken: string) => boolean;
       stopTracking: () => boolean;
       registerPushToken: (accessToken: string) => boolean;
+      getApiBase?: () => string;
+      setApiBase?: (url: string) => boolean;
     };
   }
 }
@@ -50,6 +58,7 @@ declare global {
 type AppMode = "admin" | "driver" | "signup" | "passenger" | "passengerSignup";
 
 type ModalState =
+  | { kind: "serverConfig" }
   | { kind: "sos"; rideId: string }
   | { kind: "incident"; rideId: string }
   | { kind: "adminIncident"; incidentId: string; currentStatus: string; currentNotes: string }
@@ -232,6 +241,12 @@ function App() {
   const [modalStatus, setModalStatus] = useState("reviewing");
   const [modalText, setModalText] = useState("");
   const [modalBusy, setModalBusy] = useState(false);
+  const [demoActive, setDemoActive] = useState(() => isDemoMode());
+  const [liveConfigured, setLiveConfigured] = useState(() => isLiveServerConfigured());
+  const [serverUrlDraft, setServerUrlDraft] = useState(() => {
+    const cur = getActiveApiBase();
+    return cur.includes("localhost") || cur.includes(".invalid") ? "" : cur;
+  });
 
   const normalizedPhone = useMemo(() => normalizeMexicanPhone(phone), [phone]);
 
@@ -261,6 +276,8 @@ function App() {
 
   const handleLogout = useCallback((customNotice = "Sesión cerrada correctamente.") => {
     window.RutaNative?.stopTracking();
+    setDemoMode(false);
+    setDemoActive(false);
     removeSessionValue("ruta_access_token");
     removeSessionValue("ruta_role");
     removeSessionValue("ruta_active_ride_id");
@@ -314,6 +331,45 @@ function App() {
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [modal, modalBusy]);
+
+  function enterDemoProfile(targetRole: "passenger" | "driver" | "admin") {
+    setDemoMode(true);
+    setDemoActive(true);
+    const demoTok = `demo-token-${targetRole}`;
+    writeSessionValue("ruta_access_token", demoTok);
+    writeSessionValue("ruta_role", targetRole);
+    setRole(targetRole);
+    setToken(demoTok);
+    if (targetRole === "passenger" && !origin) {
+      setOrigin({ latitude: 19.0428, longitude: -98.1985 });
+      setOriginLabel("Centro Histórico de Puebla (19.04280, -98.19850)");
+    }
+    setMode(targetRole);
+    setModal(null);
+    setNotice(
+      `Modo Demo Local activo (${roleLabels[targetRole]}). Datos simulados en el dispositivo; vincula tu servidor HTTPS para operar en vivo.`
+    );
+  }
+
+  function openServerConfigModal() {
+    const cur = getActiveApiBase();
+    setServerUrlDraft(cur.includes("localhost") || cur.includes(".invalid") ? "" : cur);
+    setModal({ kind: "serverConfig" });
+  }
+
+  function applyServerConfig() {
+    if (!saveCustomApiBase(serverUrlDraft)) {
+      setNotice("Ingresa una dirección HTTPS válida (ej. https://api.tudominio.mx/api).");
+      return;
+    }
+    const configured = isLiveServerConfigured();
+    setLiveConfigured(configured);
+    if (serverUrlDraft.trim()) {
+      handleLogout(`Servidor API conectado: ${getActiveApiBase()}. Inicia sesión con SMS.`);
+    } else {
+      handleLogout("Configuración de servidor restablecida.");
+    }
+  }
 
   async function loadList() {
     setBusy(true);
@@ -1263,6 +1319,14 @@ function App() {
               Administración
             </button>
           )}
+          <button
+            type="button"
+            className={demoActive ? "secondary small demoPillBtn" : "secondary small"}
+            onClick={openServerConfigModal}
+            title="Configurar URL del servidor API o usar Modo Demo"
+          >
+            <Settings size={14} /> {demoActive ? "Modo Demo" : liveConfigured ? "API en vivo" : "Servidor"}
+          </button>
           {token && (
             <div className="sessionBar">
               <span className="pill blue">{roleLabels[role] || "Sesión activa"}</span>
@@ -1282,7 +1346,7 @@ function App() {
       <main>
         <section className="intro">
           <div>
-            <span className="eyebrow">PLATAFORMA RUTA · V26</span>
+            <span className="eyebrow">PLATAFORMA RUTA · V26.1</span>
             <h1>
               {mode === "admin"
                 ? "Centro de administración"
@@ -1528,6 +1592,32 @@ function App() {
             </div>
           </section>
         ) : null}
+
+        {!token && !liveConfigured && (
+          <section className="card demoBanner">
+            <div>
+              <b>Vista interactiva lista en este dispositivo</b>
+              <p>
+                Aún no se ha vinculado un servidor HTTPS en vivo. Puedes explorar las 3 vistas en{" "}
+                <b>Modo Demo Local</b> o conectar la URL HTTPS de tu API sin recompilar la app.
+              </p>
+            </div>
+            <div className="demoBannerActions">
+              <button type="button" className="primary small" onClick={() => enterDemoProfile("passenger")}>
+                Demo Pasajero
+              </button>
+              <button type="button" className="secondary small" onClick={() => enterDemoProfile("driver")}>
+                Demo Conductor
+              </button>
+              <button type="button" className="secondary small" onClick={() => enterDemoProfile("admin")}>
+                Demo Admin
+              </button>
+              <button type="button" className="secondary small" onClick={openServerConfigModal}>
+                <Settings size={14} /> Conectar API
+              </button>
+            </div>
+          </section>
+        )}
 
         {notice && (
           <div className="notice" role="status" aria-live="polite">
@@ -3114,7 +3204,7 @@ function App() {
         ) : null}
 
         <footer>
-          RUTA v26.0 · Plataforma de movilidad local con tarifa transparente y validación documental.
+          RUTA v26.1 · Plataforma de movilidad local con tarifa transparente y validación documental.
         </footer>
       </main>
 
@@ -3132,8 +3222,10 @@ function App() {
           >
             <div className="modalHead">
               <h3>
-                {modal.kind === "sos"
-                  ? "Confirmar alerta SOS"
+                {modal.kind === "serverConfig"
+                  ? "Conexión de servidor RUTA API"
+                  : modal.kind === "sos"
+                    ? "Confirmar alerta SOS"
                   : modal.kind === "incident"
                     ? "Reportar incidente del viaje"
                     : modal.kind === "adminIncident"
@@ -3154,6 +3246,43 @@ function App() {
                 <X size={16} />
               </button>
             </div>
+
+            {modal.kind === "serverConfig" && (
+              <div className="modalBody">
+                <p>
+                  Conecta esta aplicación a tu servidor RUTA en producción indicando su URL HTTPS
+                  pública, o explora el funcionamiento completo en Modo Demo Local.
+                </p>
+                <label className="fieldLabel">
+                  URL HTTPS de la API
+                  <input
+                    value={serverUrlDraft}
+                    onChange={(e) => setServerUrlDraft(e.target.value)}
+                    placeholder="https://api.tudominio.mx/api"
+                    inputMode="url"
+                  />
+                </label>
+                <div className="demoBannerActions">
+                  <button type="button" className="secondary small" onClick={() => enterDemoProfile("passenger")}>
+                    Probar Pasajero Demo
+                  </button>
+                  <button type="button" className="secondary small" onClick={() => enterDemoProfile("driver")}>
+                    Probar Conductor Demo
+                  </button>
+                  <button type="button" className="secondary small" onClick={() => enterDemoProfile("admin")}>
+                    Probar Admin Demo
+                  </button>
+                </div>
+                <div className="modalActions">
+                  <button className="secondary" onClick={() => setModal(null)}>
+                    Cancelar
+                  </button>
+                  <button className="primary" onClick={applyServerConfig}>
+                    Guardar servidor
+                  </button>
+                </div>
+              </div>
+            )}
 
             {modal.kind === "sos" && (
               <div className="modalBody">

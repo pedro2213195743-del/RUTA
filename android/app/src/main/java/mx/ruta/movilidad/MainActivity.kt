@@ -10,12 +10,14 @@ import android.webkit.GeolocationPermissions
 import android.webkit.ValueCallback
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.activity.OnBackPressedCallback
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
+import androidx.webkit.WebViewAssetLoader
 
 class MainActivity : AppCompatActivity() {
     private lateinit var webView: WebView
@@ -60,6 +62,11 @@ class MainActivity : AppCompatActivity() {
         ) {
             notificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
         }
+
+        val assetLoader = WebViewAssetLoader.Builder()
+            .addPathHandler("/assets/", WebViewAssetLoader.AssetsPathHandler(this))
+            .build()
+
         webView = WebView(this)
         setContentView(webView)
         webView.settings.javaScriptEnabled = true
@@ -72,10 +79,24 @@ class MainActivity : AppCompatActivity() {
         webView.settings.javaScriptCanOpenWindowsAutomatically = false
 
         webView.webViewClient = object : WebViewClient() {
+            override fun shouldInterceptRequest(
+                view: WebView,
+                request: WebResourceRequest
+            ): WebResourceResponse? {
+                return assetLoader.shouldInterceptRequest(request.url)
+            }
+
             override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
+                if (!request.isForMainFrame) return false
                 val uri = request.url
+                if (uri.scheme == "https" && uri.host == WebViewAssetLoader.DEFAULT_DOMAIN) {
+                    return false
+                }
                 val base = Uri.parse(BuildConfig.RUTA_WEB_URL)
-                val sameHost = uri.scheme == "https" && uri.host == base.host
+                val sameHost =
+                    !BuildConfig.RUTA_WEB_URL.contains(".invalid") &&
+                    uri.scheme == "https" &&
+                    uri.host == base.host
                 if (sameHost) return false
                 if (uri.scheme == "https" || uri.scheme == "tel" || uri.scheme == "mailto") {
                     try {
@@ -145,11 +166,7 @@ class MainActivity : AppCompatActivity() {
         )
 
         if (BuildConfig.RUTA_WEB_URL.contains(".invalid")) {
-            webView.loadData(
-                "<meta name='viewport' content='width=device-width'><body style='font-family:sans-serif;padding:24px'><h2>RUTA Android</h2><p>Configura la dirección HTTPS de la aplicación web en android/ruta.properties y vuelve a compilar.</p></body>",
-                "text/html",
-                "UTF-8"
-            )
+            webView.loadUrl("https://${WebViewAssetLoader.DEFAULT_DOMAIN}/assets/www/index.html")
         } else {
             webView.loadUrl(BuildConfig.RUTA_WEB_URL)
         }
