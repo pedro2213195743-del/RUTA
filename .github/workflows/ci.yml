@@ -1,0 +1,104 @@
+name: RUTA CI
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  api-build:
+    name: API TypeScript build & unit tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Install API dependencies
+        run: npm install --no-audit --no-fund
+      - name: Build API
+        run: npm run build
+      - name: Run domain & security unit tests
+        run: npm test
+
+  web-build:
+    name: Web TypeScript and Vite build
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: web
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Install web dependencies
+        run: npm install --no-audit --no-fund
+      - name: Build web production bundle
+        run: npm run build
+
+  postgres-e2e:
+    name: PostgreSQL 16 migrations, SQL invariants & API E2E
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: ruta
+          POSTGRES_PASSWORD: ruta_ci_password
+          POSTGRES_DB: ruta_ci
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U ruta -d ruta_ci"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Apply migrations 000-017 in order
+        env:
+          PGPASSWORD: ruta_ci_password
+        run: |
+          set -euo pipefail
+          for migration in migrations/*.sql; do
+            echo "Applying ${migration}"
+            psql -h 127.0.0.1 -U ruta -d ruta_ci -v ON_ERROR_STOP=1 -f "$migration"
+          done
+      - name: Run all PostgreSQL integration suites (v20-v26)
+        env:
+          PGPASSWORD: ruta_ci_password
+        run: |
+          set -euo pipefail
+          for sql_test in tests/*.integration.sql; do
+            echo "Executing ${sql_test}"
+            psql -h 127.0.0.1 -U ruta -d ruta_ci -v ON_ERROR_STOP=1 -f "$sql_test"
+          done
+      - name: Run live API + PostgreSQL 16 E2E suite
+        env:
+          DATABASE_URL: postgres://ruta:ruta_ci_password@127.0.0.1:5432/ruta_ci
+        run: npm run test:api-pg
+
+  android-build:
+    name: Android Kotlin & Gradle debug APK build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: 8.10.2
+      - name: Build RUTA Android debug APK
+        working-directory: android
+        run: gradle assembleDebug --no-daemon --stacktrace
+      - name: Upload Android debug APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: RUTA-Android-v26-debug-apk
+          path: android/app/build/outputs/apk/debug/*.apk
