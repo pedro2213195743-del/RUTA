@@ -66,7 +66,7 @@ class MainActivity : AppCompatActivity() {
         val apiBase = BuildConfig.RUTA_API_BASE
         webView.addJavascriptInterface(RutaNativeBridge(this, apiBase), "RutaNative")
         webView.settings.domStorageEnabled = true
-        webView.settings.geolocationEnabled = true
+        webView.settings.setGeolocationEnabled(true)
         webView.settings.allowFileAccess = false
         webView.settings.allowContentAccess = true
         webView.settings.javaScriptCanOpenWindowsAutomatically = false
