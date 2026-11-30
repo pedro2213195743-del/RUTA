@@ -88,8 +88,8 @@ jobs:
           DATABASE_URL: postgres://ruta:ruta_ci_password@127.0.0.1:5432/ruta_ci
         run: npm run test:api-pg
 
- android-apk-release:
-  name: Android APK Release build & GitHub Release publish
+  android-apk-release:
+   name: Android APK Release build & GitHub Release publish
     runs-on: ubuntu-latest
     needs: [api-build, web-build, postgres-e2e]
     steps:
