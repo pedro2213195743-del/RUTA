@@ -1,0 +1,45 @@
+name: Sync RUTA v26.0
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - '.github/workflows/sync-v26.yml'
+
+permissions:
+  contents: write
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Download and extract RUTA v26.0
+        run: |
+          pip install gdown
+          gdown "1WzeyABAylbsk_nTOHgOzt8cLYyhPPYJZ" -O /tmp/ruta_v26
+          mkdir -p /tmp/extracted
+          if file /tmp/ruta_v26 | grep -qi "zip"; then
+            unzip -q /tmp/ruta_v26 -d /tmp/extracted
+          else
+            tar -xf /tmp/ruta_v26 -C /tmp/extracted || unzip -q /tmp/ruta_v26 -d /tmp/extracted
+          fi
+          rm -rf /tmp/extracted/__MACOSX
+          COUNT=$(find /tmp/extracted -mindepth 1 -maxdepth 1 | wc -l)
+          if [ "$COUNT" -eq 1 ] && [ -d "$(find /tmp/extracted -mindepth 1 -maxdepth 1)" ]; then
+            SRC=$(find /tmp/extracted -mindepth 1 -maxdepth 1)
+          else
+            SRC=/tmp/extracted
+          fi
+          cp -a "$SRC"/. .
+          rm -f .github/workflows/sync-v26.yml
+
+      - name: Commit and push
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add -A
+          git commit -m "Sync RUTA v26.0" || echo "Nothing to commit"
+          git push origin HEAD:main
