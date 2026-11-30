@@ -1,0 +1,4 @@
+# Copia este archivo como ruta.properties y coloca la URL HTTPS real de la web de RUTA.
+RUTA_WEB_URL=https://app.tudominio.mx
+
+RUTA_API_BASE=https://api.tudominio.mx/api
