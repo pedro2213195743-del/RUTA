@@ -77,6 +77,10 @@ jobs:
             echo "Executing ${sql_test}"
             psql -h 127.0.0.1 -U ruta -d ruta_ci -v ON_ERROR_STOP=1 -f "$sql_test"
           done
+      - name: Install API dependencies
+        run: npm install --no-audit --no-fund
+      - name: Build API
+        run: npm run build
       - name: Run live API + PostgreSQL 16 E2E suite
         env:
           DATABASE_URL: postgres://ruta:ruta_ci_password@127.0.0.1:5432/ruta_ci
