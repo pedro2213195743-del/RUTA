@@ -17,8 +17,8 @@ val rutaApiBase = rutaProps.getProperty("RUTA_API_BASE", "https://CAMBIA-ESTE-AP
 
 val keystorePath = System.getenv("RUTA_KEYSTORE_FILE") ?: rutaProps.getProperty("RUTA_KEYSTORE_FILE", "")
 val keystorePassword = System.getenv("RUTA_KEYSTORE_PASSWORD") ?: rutaProps.getProperty("RUTA_KEYSTORE_PASSWORD", "")
-val keyAlias = System.getenv("RUTA_KEY_ALIAS") ?: rutaProps.getProperty("RUTA_KEY_ALIAS", "")
-val keyPassword = System.getenv("RUTA_KEY_PASSWORD") ?: rutaProps.getProperty("RUTA_KEY_PASSWORD", "")
+val releaseKeyAlias = System.getenv("RUTA_KEY_ALIAS") ?: rutaProps.getProperty("RUTA_KEY_ALIAS", "")
+val releaseKeyPass = System.getenv("RUTA_KEY_PASSWORD") ?: rutaProps.getProperty("RUTA_KEY_PASSWORD", "")
 val hasReleaseKeystore = keystorePath.isNotBlank() && file(keystorePath).exists()
 
 android {
@@ -38,8 +38,8 @@ android {
             create("release") {
                 storeFile = file(keystorePath)
                 storePassword = keystorePassword
-                this.keyAlias = keyAlias
-                this.keyPassword = keyPassword
+                keyAlias = releaseKeyAlias
+                keyPassword = releaseKeyPass
             }
         }
     }
