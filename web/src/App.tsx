@@ -1,5 +1,11 @@
 import React, { useEffect, useRef, useState } from "react";
 
+declare global {
+  interface Window {
+    RutaNative?: any;
+  }
+}
+
 type AppMode = "passenger" | "driver";
 type TripStatus = "idle" | "searching" | "assigned" | "arriving" | "in_progress" | "completed";
 type MapPickTarget = "destination" | "origin";
