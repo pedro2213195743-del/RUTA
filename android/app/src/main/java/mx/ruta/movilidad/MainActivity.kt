@@ -5,7 +5,14 @@ import android.app.Activity
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
+import android.location.Location
+import android.location.LocationListener
+import android.location.LocationManager
+import android.os.Build
 import android.os.Bundle
+import android.widget.FrameLayout
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
 import android.webkit.GeolocationPermissions
 import android.webkit.ValueCallback
 import android.webkit.WebChromeClient
@@ -25,11 +32,7 @@ class MainActivity : AppCompatActivity() {
     private var pendingGeoOrigin: String? = null
     private var pendingGeoCallback: GeolocationPermissions.Callback? = null
 
-    private val notificationPermission = registerForActivityResult(
-        ActivityResultContracts.RequestPermission()
-    ) { }
-
-    private val locationPermission = registerForActivityResult(
+    private val permissionsLauncher = registerForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
     ) { result ->
         val granted = result[Manifest.permission.ACCESS_FINE_LOCATION] == true ||
@@ -37,6 +40,49 @@ class MainActivity : AppCompatActivity() {
         pendingGeoCallback?.invoke(pendingGeoOrigin, granted, false)
         pendingGeoCallback = null
         pendingGeoOrigin = null
+        if (granted) startNativeLocationUpdates()
+    }
+
+    private var lastNativeLat: Double? = null
+    private var lastNativeLng: Double? = null
+    private var locationUpdatesStarted = false
+
+    private val nativeLocationListener = object : LocationListener {
+        override fun onLocationChanged(location: Location) {
+            injectNativeLocation(location.latitude, location.longitude)
+        }
+    }
+
+    private fun injectNativeLocation(lat: Double, lng: Double) {
+        lastNativeLat = lat
+        lastNativeLng = lng
+        runOnUiThread {
+            if (::webView.isInitialized) {
+                webView.evaluateJavascript("window.__onRutaNativeLocation && window.__onRutaNativeLocation($lat, $lng);", null)
+            }
+        }
+    }
+
+    private fun startNativeLocationUpdates() {
+        if (locationUpdatesStarted) return
+        val hasFine = ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
+        val hasCoarse = ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED
+        if (!hasFine && !hasCoarse) return
+        val lm = getSystemService(LOCATION_SERVICE) as? LocationManager ?: return
+        locationUpdatesStarted = true
+        try {
+            var bestLast: Location? = null
+            for (provider in listOf(LocationManager.NETWORK_PROVIDER, LocationManager.GPS_PROVIDER)) {
+                if (lm.isProviderEnabled(provider)) {
+                    val last = lm.getLastKnownLocation(provider)
+                    if (last != null && (bestLast == null || last.time > bestLast.time)) bestLast = last
+                    lm.requestLocationUpdates(provider, 5000L, 10f, nativeLocationListener)
+                }
+            }
+            bestLast?.let { injectNativeLocation(it.latitude, it.longitude) }
+        } catch (_: SecurityException) {
+            locationUpdatesStarted = false
+        }
     }
 
     private val filePicker = registerForActivityResult(
@@ -56,19 +102,39 @@ class MainActivity : AppCompatActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        if (
-            android.os.Build.VERSION.SDK_INT >= 33 &&
-            ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
-        ) {
-            notificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
+        val neededPermissions = mutableListOf(
+            Manifest.permission.ACCESS_FINE_LOCATION,
+            Manifest.permission.ACCESS_COARSE_LOCATION
+        )
+        if (Build.VERSION.SDK_INT >= 33) {
+            neededPermissions.add(Manifest.permission.POST_NOTIFICATIONS)
+        }
+        val missingPermissions = neededPermissions.filter {
+            ContextCompat.checkSelfPermission(this, it) != PackageManager.PERMISSION_GRANTED
+        }
+        if (missingPermissions.isNotEmpty()) {
+            permissionsLauncher.launch(missingPermissions.toTypedArray())
+        } else {
+            startNativeLocationUpdates()
         }
 
-        val assetLoader = WebViewAssetLoader.Builder()
-            .addPathHandler("/assets/", WebViewAssetLoader.AssetsPathHandler(this))
-            .build()
-
+        val container = FrameLayout(this)
         webView = WebView(this)
-        setContentView(webView)
+        container.addView(
+            webView,
+            FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT
+            )
+        )
+        ViewCompat.setOnApplyWindowInsetsListener(container) { view, windowInsets ->
+            val insets = windowInsets.getInsets(
+                WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout()
+            )
+            view.setPadding(insets.left, insets.top, insets.right, insets.bottom)
+            windowInsets
+        }
+        setContentView(container)
         webView.settings.javaScriptEnabled = true
         val apiBase = BuildConfig.RUTA_API_BASE
         webView.addJavascriptInterface(RutaNativeBridge(this, apiBase), "RutaNative")
@@ -126,7 +192,7 @@ class MainActivity : AppCompatActivity() {
                 } else {
                     pendingGeoOrigin = origin
                     pendingGeoCallback = callback
-                    locationPermission.launch(
+                    permissionsLauncher.launch(
                         arrayOf(
                             Manifest.permission.ACCESS_FINE_LOCATION,
                             Manifest.permission.ACCESS_COARSE_LOCATION
