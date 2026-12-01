@@ -82,7 +82,7 @@ interface LeafletMap {
 }
 
 interface LeafletGlobal {
-  map: (el: HTMLElement, opts?: { zoomControl?: boolean }) => LeafletMap;
+  map: (el: HTMLElement, opts?: { zoomControl?: boolean; attributionControl?: boolean }) => LeafletMap;
   tileLayer: (url: string, opts?: { attribution?: string; maxZoom?: number }) => LeafletLayer;
   marker: (latlng: [number, number], opts?: { icon?: unknown }) => LeafletMarker;
   divIcon: (opts: { className?: string; html: string; iconSize?: [number, number]; iconAnchor?: [number, number] }) => unknown;
@@ -731,7 +731,7 @@ const App: React.FC = () => {
             <div className="ruta-sheet-handle" />
             <nav className="ruta-mode-switch" aria-label="Modo de aplicación">
               <button type="button" className={mode === "passenger" ? "active" : ""} onClick={() => setMode("passenger")}>Pedir taxi</button>
-              <button type="button" className={mode === "driver" ? "active" : ""} onClick={() => setMode("driver")}>Conductor</button>
+              <button type="button" className"" onClick={() => setMode("driver")}>Conductor</button>
             </nav>
             {(tripStatus === "idle" || tripStatus === "completed") && (
               <>
@@ -921,7 +921,7 @@ const App: React.FC = () => {
           <section className="ruta-sheet ruta-driver-sheet">
           <div className="ruta-sheet-handle" />
           <nav className="ruta-mode-switch" aria-label="Modo de aplicación">
-            <button type="button" className={mode === "passenger" ? "active" : ""} onClick={() => setMode("passenger")}>Pedir taxi</button>
+            <button type="button" className="" onClick={() => setMode("passenger")}>Pedir taxi</button>
             <button type="button" className={mode === "driver" ? "active" : ""} onClick={() => setMode("driver")}>Conductor</button>
           </nav>
             {false && !driverRegistered ? (
