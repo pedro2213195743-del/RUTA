@@ -3,6 +3,7 @@ import React, { useEffect, useRef, useState } from "react";
 declare global {
   interface Window {
     RutaNative?: any;
+    __onRutaNativeLocation?: (lat: number, lng: number) => void;
   }
 }
 
@@ -265,7 +266,7 @@ const App: React.FC = () => {
   const [driverRegistered, setDriverRegistered] = useState<boolean>(() => {
     return Boolean(driverProfile.name && driverProfile.vehicle && driverProfile.plates && driverProfile.ine);
   });
-  const [driverOnline, setDriverOnline] = useState<boolean>(false);
+  const [driverOnline, setDriverOnline] = useState<boolean>(true);
   const [driverRequests, setDriverRequests] = useState<DriverRideRequest[]>(INITIAL_DRIVER_REQUESTS);
   const [activeDriverRide, setActiveDriverRide] = useState<DriverRideRequest | null>(null);
   const [earnings, setEarnings] = useState<EarningsRecord[]>(() => {
@@ -303,7 +304,7 @@ const App: React.FC = () => {
           lng: Number(pos.coords.longitude.toFixed(6)),
         };
         setOrigin(next);
-        setOriginLabel("Tu ubicación GPS");
+        void reverseGeocodeOrigin(next.lat, next.lng);
         setGpsStatus("ready");
         if (mapRef.current) {
           mapRef.current.setView([next.lat, next.lng], 15);
@@ -314,10 +315,12 @@ const App: React.FC = () => {
         setOrigin(PUEBLA_CENTER);
         setOriginLabel("Puebla Centro (19.0436, -98.1981)");
       },
-      { enableHighAccuracy: true, timeout: 7000, maximumAge: 10000 }
+      { enableHighAccuracy: false, timeout: 4000, maximumAge: 60000 }
     );
   };
-
+  async function reverseGeocodeOrigin(lat: number, lng: number) { try { const res = await fetch(`https://photon.komoot.io/reverse?lon=${lng}&lat=${lat}`); if (!res.ok) throw new Error(); const data = await res.json(); const p = data?.features?.[0]?.properties; const txt = p ? [p.street || p.name, p.housenumber, p.city || p.locality].filter(Boolean).join(", ") : ""; setOriginLabel(txt || `${lat.toFixed(5)}, ${lng.toFixed(5)}`); } catch { setOriginLabel(`${lat.toFixed(5)}, ${lng.toFixed(5)}`); } }
+    useEffect(() => { window.__onRutaNativeLocation = (lat: number, lng: number) => { const next: LatLng = { lat: Number(lat.toFixed(6)), lng: Number(lng.toFixed(6)) }; setOrigin(next); void reverseGeocodeOrigin(next.lat, next.lng); setGpsStatus("ready"); if (mapRef.current) { mapRef.current.setView([next.lat, next.lng], 15); } }; if (!("geolocation" in navigator)) return () => { delete window.__onRutaNativeLocation; }; const wid = navigator.geolocation.watchPosition((pos) => { const next: LatLng = { lat: Number(pos.coords.latitude.toFixed(6)), lng: Number(pos.coords.longitude.toFixed(6)) }; setOrigin(next); void reverseGeocodeOrigin(next.lat, next.lng); setGpsStatus("ready"); }, () => {}, { enableHighAccuracy: true, timeout: 10000, maximumAge: 5000 }); return () => { navigator.geolocation.clearWatch(wid); delete window.__onRutaNativeLocation; }; }, []);
+  
   useEffect(() => {
     requestRealGps();
   }, []);
@@ -327,7 +330,7 @@ const App: React.FC = () => {
     if (!L || !mapContainerRef.current || mapRef.current) {
       return;
     }
-    const map = L.map(mapContainerRef.current, { zoomControl: false }).setView(
+    const map = L.map(mapContainerRef.current, { zoomControl: false, attributionControl: false }).setView(
       [PUEBLA_CENTER.lat, PUEBLA_CENTER.lng],
       14
     );
@@ -708,47 +711,7 @@ const App: React.FC = () => {
     <div className="ruta-shell">
       <style>{APP_STYLES}</style>
 
-      <header className="ruta-topbar">
-        <div className="ruta-brand">
-          <span className="ruta-logo">R</span>
-          <div>
-            <strong>RUTA Puebla</strong>
-            <small>
-              {gpsStatus === "ready"
-                ? "GPS activo"
-                : gpsStatus === "detecting"
-                ? "Buscando GPS..."
-                : "Puebla Centro"}
-            </small>
-          </div>
-        </div>
-
-        <nav className="ruta-mode-switch" aria-label="Modo de aplicación">
-          <button
-            type="button"
-            className={mode === "passenger" ? "active" : ""}
-            onClick={() => setMode("passenger")}
-          >
-            Pedir taxi
-          </button>
-          <button
-            type="button"
-            className={mode === "driver" ? "active" : ""}
-            onClick={() => setMode("driver")}
-          >
-            Conductor
-          </button>
-        </nav>
-
-        <button
-          type="button"
-          className="ruta-sos-pill"
-          onClick={() => setSosOpen(true)}
-          title="Emergencia SOS 911"
-        >
-          SOS 911
-        </button>
-      </header>
+      
 
       <main className="ruta-main">
         <div className="ruta-map-wrap">
@@ -765,9 +728,17 @@ const App: React.FC = () => {
 
         {mode === "passenger" ? (
           <section className="ruta-sheet">
+            <div className="ruta-sheet-handle" />
+            <nav className="ruta-mode-switch" aria-label="Modo de aplicación">
+              <button type="button" className={mode === "passenger" ? "active" : ""} onClick={() => setMode("passenger")}>Pedir taxi</button>
+              <button type="button" className={mode === "driver" ? "active" : ""} onClick={() => setMode("driver")}>Conductor</button>
+            </nav>
             {(tripStatus === "idle" || tripStatus === "completed") && (
               <>
-                <div className="ruta-sheet-handle" />
+                <div className="ruta-origin-field">
+                  <label htmlFor="ruta-origin-input">Punto de partida</label>
+                  <input id="ruta-origin-input" type="text" value={originLabel} readOnly aria-label="Punto de partida" />
+                </div>
                 <form onSubmit={handleSearchSubmit} className="ruta-search-row">
                   <input
                     type="text"
@@ -809,17 +780,7 @@ const App: React.FC = () => {
                     ))}
                   </div>
                 ) : (
-                  <div className="ruta-chips">
-                    {PUEBLA_PLACES.slice(0, 5).map((place) => (
-                      <button
-                        type="button"
-                        key={place.name}
-                        onClick={() => handleSelectPlace(place)}
-                      >
-                        {place.name}
-                      </button>
-                    ))}
-                  </div>
+                  null
                 )}
 
                 {destination && (
@@ -958,8 +919,12 @@ const App: React.FC = () => {
           </section>
         ) : (
           <section className="ruta-sheet ruta-driver-sheet">
-            <div className="ruta-sheet-handle" />
-            {!driverRegistered ? (
+          <div className="ruta-sheet-handle" />
+          <nav className="ruta-mode-switch" aria-label="Modo de aplicación">
+            <button type="button" className={mode === "passenger" ? "active" : ""} onClick={() => setMode("passenger")}>Pedir taxi</button>
+            <button type="button" className={mode === "driver" ? "active" : ""} onClick={() => setMode("driver")}>Conductor</button>
+          </nav>
+            {false && !driverRegistered ? (
               <form className="ruta-driver-form" onSubmit={handleSaveDriver}>
                 <h3>Registro de Conductor</h3>
                 <p>Completa tus datos para recibir viajes en Puebla.</p>
@@ -1143,9 +1108,12 @@ const APP_STYLES = `
   .ruta-brand strong { display: block; font-size: 14px; line-height: 1.1; }
   .ruta-brand small { font-size: 11px; color: #9ca3af; }
   .ruta-logo { width: 30px; height: 30px; border-radius: 8px; background: #22c55e; color: #052e16; font-weight: 800; display: grid; place-items: center; }
-  .ruta-mode-switch { display: flex; background: #1f2937; padding: 3px; border-radius: 999px; }
-  .ruta-mode-switch button { border: 0; background: transparent; color: #d1d5db; font-size: 12px; font-weight: 600; padding: 6px 10px; border-radius: 999px; cursor: pointer; }
-  .ruta-mode-switch button.active { background: #fff; color: #111827; }
+  .ruta-mode-switch { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; background: #f1f5f9; padding: 4px; border-radius: 14px; margin-bottom: 12px; }
+  .ruta-mode-switch button { border: 0; background: transparent; color: #475569; font-size: 15px; font-weight: 700; padding: 12px 14px; border-radius: 10px; cursor: pointer; }
+  .ruta-mode-switch button.active { background: #111827; color: #fff; }
+  .ruta-origin-field { display: flex; flex-direction: column; gap: 4px; margin-bottom: 10px; }
+  .ruta-origin-field label { font-size: 11px; font-weight: 700; color: #64748b; text-transform: uppercase; letter-spacing: 0.03em; }
+  .ruta-origin-field input { width: 100%; padding: 10px 12px; border-radius: 12px; border: 1px solid #cbd5e1; background: #f8fafc; color: #0f172a; font-size: 14px; font-weight: 600; }
   .ruta-sos-pill { border: 0; background: #dc2626; color: #fff; font-weight: 700; font-size: 11px; padding: 6px 9px; border-radius: 999px; cursor: pointer; }
   .ruta-main { flex: 1; display: flex; flex-direction: column; position: relative; min-height: 0; }
   .ruta-map-wrap { flex: 1; position: relative; min-height: 220px; }
