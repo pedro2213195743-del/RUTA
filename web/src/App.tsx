@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+declare global { interface Window { RutaNative?: { getApiBase?: () => string; setApiBase?: (url: string) => void; }; } }
 
 type Mode = "passenger" | "driver";
 type TripStatus = "idle" | "quoted" | "active";
@@ -257,5 +258,4 @@ export function App() {
     </div>
   );
 }
-export default App;
 export default App;
