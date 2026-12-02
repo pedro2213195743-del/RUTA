@@ -4,8 +4,9 @@ on:
   push:
   pull_request:
   workflow_dispatch:
+
 permissions:
-   contents: write
+  contents: write
 
 jobs:
   api-build:
@@ -61,7 +62,7 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22
-      - name: Apply migrations 000-017 in order
+      - name: Apply migrations 000–017 in order
         env:
           PGPASSWORD: ruta_ci_password
         run: |
@@ -70,7 +71,7 @@ jobs:
             echo "Applying ${migration}"
             psql -h 127.0.0.1 -U ruta -d ruta_ci -v ON_ERROR_STOP=1 -f "$migration"
           done
-      - name: Run all PostgreSQL integration suites (v20-v26)
+      - name: Run all PostgreSQL integration suites (v20–v26)
         env:
           PGPASSWORD: ruta_ci_password
         run: |
@@ -79,10 +80,10 @@ jobs:
             echo "Executing ${sql_test}"
             psql -h 127.0.0.1 -U ruta -d ruta_ci -v ON_ERROR_STOP=1 -f "$sql_test"
           done
-      - name: Install API dependencies
-        run: npm install --no-audit --no-fund
-      - name: Build API
-        run: npm run build
+      - name: Install & build API for E2E HTTP suite
+        run: |
+          npm install --no-audit --no-fund
+          npm run build
       - name: Run live API + PostgreSQL 16 E2E suite
         env:
           DATABASE_URL: postgres://ruta:ruta_ci_password@127.0.0.1:5432/ruta_ci
@@ -155,4 +156,19 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
-        NOTES='Instalador Android firmado (RUTA-Movilidad-v28.1.0.apk) con interfaz Pro tipo Uber (Pedir taxi y Conductor), buscador protagonista de destino resaltado y notificaciones para conductor y pasajero en Puebla, tarifa 15 MXN/km, PIN de 4 digitos, chat y ganancias.'; if gh release view v28.1.0 >/dev/null 2>&1; then gh release upload v28.1.0 dist-release/RUTA-Movilidad-v28.1.0.apk dist-release/77RUTA_v28_1_Netlify_CI.zip --clobber && gh release edit v28.1.0 --title "RUTA Movilidad v28.1.0 - Aplicacion Android (.APK)" --notes "$NOTES"; else gh release create v28.1.0 dist-release/RUTA-Movilidad-v28.1.0.apk dist-release/77RUTA_v28_1_Netlify_CI.zip --target main --title "RUTA Movilidad v28.1.0 - Aplicacion Android (.APK)" --notes "$NOTES" --latest; fi
+          NOTES='RUTA Movilidad v28.1.0 (**RUTA-Movilidad-v28.1.0.apk**): interfaz Pro tipo Uber limpia y estilizada, buscador protagonista de destino resaltado, notificaciones del sistema Android y avisos flotantes con sonido y vibración tanto para Conductor como para Pasajero, GPS automático en vivo y despacho 100% real entre dispositivos.'
+          if gh release view v28.1.0 >/dev/null 2>&1; then
+            gh release upload v28.1.0 \
+              dist-release/RUTA-Movilidad-v28.1.0.apk \
+              dist-release/77RUTA_v28_1_Netlify_CI.zip \
+              --clobber
+            gh release edit v28.1.0 --title "RUTA Movilidad v28.1.0 — App Tipo Uber (.APK)" --notes "$NOTES" --latest
+          else
+            gh release create v28.1.0 \
+              dist-release/RUTA-Movilidad-v28.1.0.apk \
+              dist-release/77RUTA_v28_1_Netlify_CI.zip \
+              --target main \
+              --title "RUTA Movilidad v28.1.0 — App Tipo Uber (.APK)" \
+              --notes "$NOTES" \
+              --latest
+          fi
