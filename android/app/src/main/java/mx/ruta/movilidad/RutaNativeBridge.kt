@@ -1,5 +1,12 @@
 package mx.ruta.movilidad
 
+import android.Manifest
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.content.pm.PackageManager
+import android.os.Build
+import androidx.core.app.NotificationCompat
 import android.content.Context
 import android.content.Intent
 import android.webkit.JavascriptInterface
@@ -20,7 +27,55 @@ class RutaNativeBridge(private val context: Context, private val defaultApiBase:
         return defaultApiBase.trimEnd('/')
     }
 
-    @JavascriptInterface
+        @JavascriptInterface
+    fun notify(title: String, body: String): Boolean {
+        if (title.isBlank() && body.isBlank()) return false
+        return try {
+            if (
+                Build.VERSION.SDK_INT >= 33 &&
+                ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+            ) {
+                return false
+            }
+            val channelId = "ruta_live_alerts"
+            val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                val channel = NotificationChannel(
+                    channelId,
+                    "Avisos de Viaje RUTA",
+                    NotificationManager.IMPORTANCE_HIGH
+                ).apply {
+                    description = "Notificaciones en tiempo real para pasajero y conductor"
+                    enableVibration(true)
+                }
+                nm.createNotificationChannel(channel)
+            }
+            val launchIntent = Intent(context, MainActivity::class.java).apply {
+                flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            }
+            val pendingIntent = PendingIntent.getActivity(
+                context,
+                0,
+                launchIntent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+            val notification = NotificationCompat.Builder(context, channelId)
+                .setSmallIcon(R.drawable.ic_launcher)
+                .setContentTitle(title.take(80))
+                .setContentText(body.take(200))
+                .setStyle(NotificationCompat.BigTextStyle().bigText(body.take(240)))
+                .setPriority(NotificationCompat.PRIORITY_HIGH)
+                .setDefaults(NotificationCompat.DEFAULT_ALL)
+                .setContentIntent(pendingIntent)
+                .setAutoCancel(true)
+                .build()
+            nm.notify((System.currentTimeMillis() and 0x7FFFFFFF).toInt(), notification)
+            true
+        } catch (_: Exception) {
+            false
+        }
+    }
+@JavascriptInterface
     fun getApiBase(): String = currentApiBase()
 
     @JavascriptInterface
