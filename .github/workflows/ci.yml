@@ -140,19 +140,19 @@ jobs:
           set -euo pipefail
           mkdir -p dist-release
           APK_SRC=$(find android/app/build/outputs/apk/release -name "*.apk" | head -n 1)
-          cp "$APK_SRC" dist-release/RUTA-Movilidad-v28.0.0.apk
-          zip -rq dist-release/77RUTA_v28_0_Netlify_CI.zip . \
+          cp "$APK_SRC" dist-release/RUTA-Movilidad-v28.1.0.apk
+          zip -rq dist-release/77RUTA_v28_1_Netlify_CI.zip . \
             -x ".git/*" "node_modules/*" "web/node_modules/*" "web/dist/*" "dist/*" "dist-release/*" "android/.gradle/*" "android/build/*" "android/app/build/*"
           ls -lh dist-release/
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
-          name: RUTA-Movilidad-v28.0.0-apk
-          path: dist-release/RUTA-Movilidad-v28.0.0.apk
-      - name: Publish APK to GitHub Releases (v28.0.0)
+          name: RUTA-Movilidad-v28.1.0-apk
+          path: dist-release/RUTA-Movilidad-v28.1.0.apk
+      - name: Publish APK to GitHub Releases (v28.1.0)
         if: github.ref == 'refs/heads/main'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
-          NOTES='Instalador Android firmado (RUTA-Movilidad-v28.0.0.apk) con interfaz React tipo Uber (Pedir taxi y Conductor) en Puebla, tarifa 15 MXN/km, PIN de 4 digitos, chat, SOS 911, ganancias y Google Maps.'; if gh release view v28.0.0 >/dev/null 2>&1; then gh release upload v28.0.0 dist-release/RUTA-Movilidad-v28.0.0.apk dist-release/77RUTA_v28_0_Netlify_CI.zip --clobber && gh release edit v28.0.0 --title "RUTA Movilidad v28.0.0 - Aplicacion Android (.APK)" --notes "$NOTES"; else gh release create v28.0.0 dist-release/RUTA-Movilidad-v28.0.0.apk dist-release/77RUTA_v28_0_Netlify_CI.zip --target main --title "RUTA Movilidad v28.0.0 - Aplicacion Android (.APK)" --notes "$NOTES" --latest; fi
+        NOTES='Instalador Android firmado (RUTA-Movilidad-v28.1.0.apk) con interfaz Pro tipo Uber (Pedir taxi y Conductor), buscador protagonista de destino resaltado y notificaciones para conductor y pasajero en Puebla, tarifa 15 MXN/km, PIN de 4 digitos, chat y ganancias.'; if gh release view v28.1.0 >/dev/null 2>&1; then gh release upload v28.1.0 dist-release/RUTA-Movilidad-v28.1.0.apk dist-release/77RUTA_v28_1_Netlify_CI.zip --clobber && gh release edit v28.1.0 --title "RUTA Movilidad v28.1.0 - Aplicacion Android (.APK)" --notes "$NOTES"; else gh release create v28.1.0 dist-release/RUTA-Movilidad-v28.1.0.apk dist-release/77RUTA_v28_1_Netlify_CI.zip --target main --title "RUTA Movilidad v28.1.0 - Aplicacion Android (.APK)" --notes "$NOTES" --latest; fi
