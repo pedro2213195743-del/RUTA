@@ -161,8 +161,7 @@ export function App() {
     setChatText("");
   };
 
-  useEffect(() => { const h = (r: string) => { try { const e = JSON.parse(r); if (e.event && e.event !== "message") return; const d = typeof e.message === "string" ? JSON.parse(e.message) : e; if (d && d.id && d.status) { setLiveRide(d); if ((d.status === "completed" || d.status === "cancelled") && d.pId === myId) setStatus("idle"); } } catch {} }; const u = "https:" + "//ntfy.sh/ruta_puebla_realtime_v28_7d9e4b2a"; const poll = () => fetch(u + "/json?poll=1&since=35m").then((r) => r.text()).then((t) => t.trim().split("
-").forEach(h)).catch(() => {}); poll(); const es = new EventSource(u + "/sse"); es.onmessage = (e) => h(e.data); const iv = setInterval(poll, 6000); return () => { es.close(); clearInterval(iv); }; }, [myId]);
+  useEffect(() => { const h = (r: string) => { try { const e = JSON.parse(r); if (e.event && e.event !== "message") return; const d = typeof e.message === "string" ? JSON.parse(e.message) : e; if (d && d.id && d.status) { setLiveRide(d); if ((d.status === "completed" || d.status === "cancelled") && d.pId === myId) setStatus("idle"); } } catch {} }; const u = "https:" + "//ntfy.sh/ruta_puebla_realtime_v28_7d9e4b2a"; const poll = () => fetch(u + "/json?poll=1&since=35m").then((r) => r.text()).then((t) => t.trim().split(String.fromCharCode(10)).forEach(h)).catch(() => {}); poll(); const es = new EventSource(u + "/sse"); es.onmessage = (e) => h(e.data); const iv = setInterval(poll, 6000); return () => { es.close(); clearInterval(iv); }; }, [myId]);
 
   return (
     <div style={{ position: "relative", width: "100vw", height: "100vh", overflow: "hidden", fontFamily: "system-ui, sans-serif" }}>
