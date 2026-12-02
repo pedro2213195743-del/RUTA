@@ -31,7 +31,7 @@ export function App() {
   const [msgs, setMsgs] = useState<Msg[]>([]);
   const [chatText, setChatText] = useState("");
   const [driverOnline, setDriverOnline] = useState(true);
-  const [earnings, setEarnings] = useState(420);
+  const [earnings, setEarnings] = useState(() => Number(localStorage.getItem("ruta_earn_v28") || "0")); const [liveRide, setLiveRide] = useState<any>(null); const [myId] = useState(() => { const s = localStorage.getItem("ruta_uid"); if (s) return s; const n = "u" + Math.random().toString(36).slice(2, 9); localStorage.setItem("ruta_uid", n); return n; });
   const [rideStep, setRideStep] = useState<"offer" | "accepted" | "started">("offer");
   const [driverPin, setDriverPin] = useState("");
 
@@ -150,7 +150,7 @@ export function App() {
   };
 
   const requestRide = () => {
-    setPin(String(Math.floor(1000 + Math.random() * 9000)));
+    const newPin = String(Math.floor(1000 + Math.random() * 9000)); setPin(newPin); fetch("https:" + "//ntfy.sh/ruta_puebla_realtime_v28_7d9e4b2a", { method: "POST", body: JSON.stringify({ id: "r" + Date.now(), status: "searching", pin: newPin, pId: myId, passenger: "Pasajero RUTA", pickup: origin.label, pickupLat: origin.lat, pickupLng: origin.lng, dest: dest?.label || "", destLat: dest?.lat || 0, destLng: dest?.lng || 0, price: quote?.mxn || 0 }) }).catch(() => {});
     setMsgs([{ sender: "Conductor", text: "Voy en camino a tu punto de partida." }]);
     setStatus("active");
   };
@@ -161,7 +161,8 @@ export function App() {
     setChatText("");
   };
 
-  const nearbyRide = { passenger: "Carlos M.", pickup: origin.label, dest: "Centro Histórico", destLat: origin.lat + 0.02, destLng: origin.lng + 0.02, fare: 65 };
+  useEffect(() => { const h = (r: string) => { try { const e = JSON.parse(r); if (e.event && e.event !== "message") return; const d = typeof e.message === "string" ? JSON.parse(e.message) : e; if (d && d.id && d.status) { setLiveRide(d); if ((d.status === "completed" || d.status === "cancelled") && d.pId === myId) setStatus("idle"); } } catch {} }; const u = "https:" + "//ntfy.sh/ruta_puebla_realtime_v28_7d9e4b2a"; const poll = () => fetch(u + "/json?poll=1&since=35m").then((r) => r.text()).then((t) => t.trim().split("
+").forEach(h)).catch(() => {}); poll(); const es = new EventSource(u + "/sse"); es.onmessage = (e) => h(e.data); const iv = setInterval(poll, 6000); return () => { es.close(); clearInterval(iv); }; }, [myId]);
 
   return (
     <div style={{ position: "relative", width: "100vw", height: "100vh", overflow: "hidden", fontFamily: "system-ui, sans-serif" }}>
@@ -213,8 +214,8 @@ export function App() {
             {status === "active" && (
               <div style={{ marginTop: 12, borderTop: "1px solid #e5e7eb", paddingTop: 10 }}>
                 <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 8 }}>
-                  <span style={{ fontSize: 13, fontWeight: 700, color: "#16a34a" }}>Auto en camino · PIN: {pin}</span>
-                  <button type="button" onClick={() => { setStatus("idle"); setDest(null); setQuote(null); }} style={{ padding: "4px 10px", borderRadius: 8, border: "1px solid #d1d5db", background: "#fff", fontSize: 12, cursor: "pointer" }}>Finalizar</button>
+                  <span style={{ fontSize: 13, fontWeight: 700, color: "#16a34a" }}>{liveRide?.status === "accepted" ? "¡Conductor en camino! · PIN: " + pin : liveRide?.status === "started" ? "En viaje hacia tu destino" : "Esperando que un conductor acepte… · PIN: " + pin}</span>
+                  <button type="button" onClick={() => { if (liveRide) fetch("https:" + "//ntfy.sh/ruta_puebla_realtime_v28_7d9e4b2a", { method: "POST", body: JSON.stringify({ ...liveRide, status: "cancelled" }) }).catch(() => {}); setStatus("idle"); setDest(null); setQuote(null); }} style={{ padding: "4px 10px", borderRadius: 8, border: "1px solid #d1d5db", background: "#fff", fontSize: 12, cursor: "pointer" }}>Finalizar</button>
                 </div>
                 <div style={{ maxHeight: 72, overflowY: "auto", fontSize: 12, marginBottom: 6 }}>
                   {msgs.map((m, i) => <div key={i}><strong>{m.sender}:</strong> {m.text}</div>)}
@@ -237,19 +238,8 @@ export function App() {
             </div>
             {driverOnline && (
               <div style={{ border: "1px solid #e5e7eb", borderRadius: 12, padding: 12, background: "#f9fafb" }}>
-                <div style={{ fontSize: 13, fontWeight: 700, marginBottom: 4 }}>Viaje cercano · {nearbyRide.passenger} (${nearbyRide.fare} MXN)</div>
-                <div style={{ fontSize: 12, color: "#4b5563", marginBottom: 8 }}>{nearbyRide.pickup} → {nearbyRide.dest}</div>
-                {rideStep === "offer" && <button type="button" onClick={() => setRideStep("accepted")} style={{ width: "100%", padding: 10, borderRadius: 10, border: "none", background: "#111827", color: "#fff", fontWeight: 700, cursor: "pointer" }}>Aceptar viaje</button>}
-                {rideStep === "accepted" && (
-                  <div style={{ display: "grid", gap: 8 }}>
-                    <a href={`https://www.google.com/maps/dir/?api=1&destination=${nearbyRide.destLat},${nearbyRide.destLng}`} target="_blank" rel="noreferrer" style={{ textAlign: "center", padding: 8, borderRadius: 8, background: "#2563eb", color: "#fff", textDecoration: "none", fontSize: 13, fontWeight: 600 }}>Abrir en Google Maps</a>
-                    <div style={{ display: "flex", gap: 6 }}>
-                      <input value={driverPin} onChange={(e) => setDriverPin(e.target.value)} maxLength={4} placeholder="PIN 4 dígitos" style={{ flex: 1, padding: 8, borderRadius: 8, border: "1px solid #d1d5db", fontSize: 13 }} />
-                      <button type="button" onClick={() => { if (driverPin.trim().length === 4) setRideStep("started"); }} style={{ padding: "8px 12px", borderRadius: 8, border: "none", background: "#16a34a", color: "#fff", fontWeight: 700, cursor: "pointer" }}>Iniciar con PIN</button>
-                    </div>
-                  </div>
-                )}
-                {rideStep === "started" && <button type="button" onClick={() => { setEarnings((e) => e + nearbyRide.fare); setRideStep("offer"); setDriverPin(""); }} style={{ width: "100%", padding: 10, borderRadius: 10, border: "none", background: "#16a34a", color: "#fff", fontWeight: 700, cursor: "pointer" }}>Cobrar ${nearbyRide.fare} MXN</button>}
+                {(!liveRide || liveRide.status === "completed" || liveRide.status === "cancelled") ? (<div style={{ fontSize: 13, color: "#4b5563", textAlign: "center" }}>En línea · Esperando solicitudes reales de pasajeros…</div>) : (<> {liveRide.status === "searching" && (<> <div style={{ fontSize: 13, fontWeight: 700, marginBottom: 4 }}>{"Solicitud real · " + liveRide.passenger + " ($" + liveRide.price + " MXN)"}</div> <div style={{ fontSize: 12, color: "#4b5563", marginBottom: 8 }}>{liveRide.pickup + " → " + liveRide.dest}</div> <button type="button" onClick={() => fetch("https:" + "//ntfy.sh/ruta_puebla_realtime_v28_7d9e4b2a", { method: "POST", body: JSON.stringify({ ...liveRide, status: "accepted", dId: myId }) }).catch(() => {})} style={{ width: "100%", padding: 10, borderRadius: 10, border: "none", background: "#111827", color: "#fff", fontWeight: 700, cursor: "pointer" }}>Aceptar viaje</button> </>)} {liveRide.status === "accepted" && (<div style={{ display: "grid", gap: 8 }}> <a href={"https:" + "//www.google.com/maps/dir/?api=1&destination=" + liveRide.pickupLat + "," + liveRide.pickupLng} target="_blank" rel="noreferrer" style={{ textAlign: "center", padding: 8, borderRadius: 8, background: "#2563eb", color: "#fff", textDecoration: "none", fontSize: 13, fontWeight: 600 }}>Abrir en Google Maps</a> <div style={{ display: "flex", gap: 6 }}> <input value={driverPin} onChange={(e) => setDriverPin(e.target.value)} maxLength={4} placeholder="PIN 4 dígitos" style={{ flex: 1, padding: 8, borderRadius: 8, border: "1px solid #d1d5db", fontSize: 13 }} /> <button type="button" onClick={() => { if (driverPin.trim() === String(liveRide.pin)) fetch("https:" + "//ntfy.sh/ruta_puebla_realtime_v28_7d9e4b2a", { method: "POST", body: JSON.stringify({ ...liveRide, status: "started" }) }).catch(() => {}); }} style={{ padding: "8px 12px", borderRadius: 8, border: "none", background: "#16a34a", color: "#fff", fontWeight: 700, cursor: "pointer" }}>Iniciar con PIN</button> </div> </div>)} {liveRide.status === "started" && (<div style={{ display: "grid", gap: 8 }}> <a href={"https:" + "//www.google.com/maps/dir/?api=1&destination=" + liveRide.destLat + "," + liveRide.destLng} target="_blank" rel="noreferrer" style={{ textAlign: "center", padding: 8, borderRadius: 8, background: "#2563eb", color: "#fff", textDecoration: "none", fontSize: 13, fontWeight: 600 }}>Abrir destino en Google Maps</a> <button type="button" onClick={() => { setEarnings((e) => { const n = e + Number(liveRide.price || 0); localStorage.setItem("ruta_earn_v28", String(n)); return n; }); setDriverPin(""); fetch("https:" + "//ntfy.sh/ruta_puebla_realtime_v28_7d9e4b2a", { method: "POST", body: JSON.stringify({ ...liveRide, status: "completed" }) }).catch(() => {}); }} style={{ width: "100%", padding: 10, borderRadius: 10, border: "none", background: "#16a34a", color: "#fff", fontWeight: 700, cursor: "pointer" }}>{"Finalizar y cobrar $" + liveRide.price + " MXN"}</button> </div>)} </>)}
+
               </div>
             )}
           </div>
