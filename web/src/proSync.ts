@@ -1,114 +1,82 @@
-declare global {
-  interface Window {
-    RutaNative?: {
-      getApiBase?: () => string;
-      setApiBase?: (url: string) => void;
-      notify?: (title: string, body: string) => boolean;
-      startTracking?: (rideId: string, accessToken: string) => boolean;
-      stopTracking?: () => boolean;
-      registerPushToken?: (accessToken: string) => boolean;
-    };
-  }
-}
+import { LIVE } from "./proTypes";
+import type { Ride, UserProfile } from "./proTypes";
 
-export interface Pt { lat: number; lng: number; label: string }
-export interface Hit { name: string; city?: string; lat: number; lng: number }
-export interface Msg { sender: string; text: string }
+export * from "./proTypes";
 
-export const H = "https:" + "//";
-export const LIVE = `${H}ntfy.sh/ruta_puebla_realtime_v28_7d9e4b2a`;
+export const postRide = (ride: Ride) =>
+  fetch(LIVE, { method: "POST", body: JSON.stringify({ ...ride, updatedAt: Date.now() }) }).catch(() => {});
 
-export function notifyDevice(title: string, body: string) {
+export function subscribeMultiLive(
+  getUser: () => UserProfile | null,
+  isDriverOnline: () => boolean,
+  onRidesUpdate: (updater: (prev: Record<string, Ride>) => Record<string, Ride>) => void,
+  onToast: (ic: string, t: string, b: string) => void
+) {
+  const seenEnvs = new Set<string>();
+  const seenStates = new Set<string>();
   try {
-    const C = window.AudioContext || (window as any).webkitAudioContext;
-    if (C) {
-      const c = new C(), o = c.createOscillator(), g = c.createGain();
-      o.frequency.setValueAtTime(659.25, c.currentTime);
-      o.frequency.setValueAtTime(880, c.currentTime + 0.13);
-      g.gain.setValueAtTime(0.09, c.currentTime);
-      g.gain.exponentialRampToValueAtTime(0.001, c.currentTime + 0.4);
-      o.connect(g); g.connect(c.destination); o.start(); o.stop(c.currentTime + 0.42);
-    }
+    const raw = sessionStorage.getItem("ruta_v29_seen");
+    if (raw) (JSON.parse(raw) as string[]).forEach((k) => seenStates.add(k));
   } catch {}
-  try { navigator.vibrate?.([160, 80, 200]); } catch {}
-  try { window.RutaNative?.notify?.(title, body); } catch {}
-  try { if ("Notification" in window && Notification.permission === "granted") new Notification(title, { body }); } catch {}
-}
+  const markState = (k: string) => {
+    seenStates.add(k);
+    try { sessionStorage.setItem("ruta_v29_seen", JSON.stringify(Array.from(seenStates).slice(-250))); } catch {}
+  };
 
-export async function revGeo(lat: number, lng: number): Promise<string> {
-  try {
-    const d = await (await fetch(`${H}photon.komoot.io/reverse?lat=${lat}&lon=${lng}`)).json();
-    const p = d?.features?.[0]?.properties;
-    return [p?.name || p?.street, p?.city || p?.state].filter(Boolean).join(", ") || `${lat.toFixed(4)}, ${lng.toFixed(4)}`;
-  } catch { return `${lat.toFixed(4)}, ${lng.toFixed(4)}`; }
-}
+  let lastTs = Math.floor(Date.now() / 1000) - 2400;
 
-export async function searchPhoton(q: string, origin: Pt): Promise<Hit[]> {
-  if (q.trim().length < 2) return [];
-  try {
-    const d = await (await fetch(`${H}photon.komoot.io/api/?q=${encodeURIComponent(q)}&limit=5&lat=${origin.lat}&lon=${origin.lng}`)).json();
-    return (d?.features || []).map((f: any) => ({ name: f.properties?.name || f.properties?.street || "Destino", city: f.properties?.city || f.properties?.state, lat: f.geometry.coordinates[1], lng: f.geometry.coordinates[0] }));
-  } catch { return []; }
-}
-
-export async function calcOsrm(a: Pt, b: Pt) {
-  try {
-    const rt = (await (await fetch(`${H}router.project-osrm.org/route/v1/driving/${a.lng},${a.lat};${b.lng},${b.lat}?overview=full&geometries=geojson`)).json())?.routes?.[0];
-    if (!rt) throw 0;
-    const km = rt.distance / 1000;
-    return { km: Number(km.toFixed(1)), min: Math.max(1, Math.round(rt.duration / 60)), mxn: Math.max(30, Math.round(km * 15)), pts: rt.geometry.coordinates.map((c: [number, number]) => [c[1], c[0]]) };
-  } catch {
-    const r = (d: number) => (d * Math.PI) / 180;
-    const x = Math.sin(r(b.lat - a.lat) / 2) ** 2 + Math.cos(r(a.lat)) * Math.cos(r(b.lat)) * Math.sin(r(b.lng - a.lng) / 2) ** 2;
-    const km = 6371 * 2 * Math.atan2(Math.sqrt(x), Math.sqrt(1 - x));
-    return { km: Number(km.toFixed(1)), min: Math.max(2, Math.round(km * 2.5)), mxn: Math.max(30, Math.round(km * 15)), pts: [[a.lat, a.lng], [b.lat, b.lng]] };
-  }
-}
-
-export const postRide = (patch: any) => fetch(LIVE, { method: "POST", body: JSON.stringify(patch) }).catch(() => {});
-
-export function subscribeLive(myId: string, isOnline: () => boolean, onRide: (r: any) => void, onAlert: (ic: string, t: string, b: string) => void, onPassDone: () => void) {
-  let lastSig = "";
-  const handle = (raw: string, live: boolean) => {
+  const handleLine = (line: string, isLive: boolean) => {
+    if (!line.trim()) return;
     try {
-      const e = JSON.parse(raw);
-      if (e.event && e.event !== "message") return;
-      const d = typeof e.message === "string" ? JSON.parse(e.message) : e;
-      if (!d?.id || !d?.status) return;
-      const mc = Array.isArray(d.msgs) ? d.msgs.length : 0;
-      const sig = `${d.id}:${d.status}:${mc}`;
-      onRide(d);
-      if (!live) { lastSig = sig; return; }
-      if (lastSig === sig) return;
-      const prev = lastSig; lastSig = sig;
-      const isP = d.pId === myId, isD = d.dId === myId;
-      if (prev.startsWith(`${d.id}:${d.status}:`) && mc > 0) {
-        const lm: Msg = d.msgs[mc - 1];
-        if (lm && lm.sender !== myId && (isP || isD)) onAlert("💬", isP ? "Mensaje del conductor" : "Mensaje del pasajero", lm.text);
+      const env = JSON.parse(line);
+      if (env.event && env.event !== "message") return;
+      if (env.id) { if (seenEnvs.has(env.id)) return; seenEnvs.add(env.id); }
+      if (typeof env.time === "number" && env.time > lastTs) lastTs = env.time;
+      const r: Ride = typeof env.message === "string" ? JSON.parse(env.message) : env;
+      if (!r?.id || !r?.status) return;
+
+      const mc = Array.isArray(r.msgs) ? r.msgs.length : 0;
+      const stateKey = `${r.id}:${r.status}:${mc}`;
+      onRidesUpdate((prev) => {
+        const old = prev[r.id];
+        if (old && old.updatedAt > (r.updatedAt || 0)) return prev;
+        return { ...prev, [r.id]: r };
+      });
+
+      if (!isLive || seenStates.has(stateKey)) { markState(stateKey); return; }
+      const hadSameStatus = Array.from(seenStates).some((k) => k.startsWith(`${r.id}:${r.status}:`));
+      markState(stateKey);
+
+      const u = getUser();
+      if (!u) return;
+
+      if (hadSameStatus && mc > 0) {
+        const lm = r.msgs[mc - 1];
+        if (u.role === "passenger" && r.passengerId === u.id && lm.role === "driver") onToast("💬", r.driverName || "Conductor", lm.text);
+        else if (u.role === "driver" && r.driverId === u.id && lm.role === "passenger") onToast("💬", r.passengerName, lm.text);
         return;
       }
-      if (d.status === "searching") {
-        if (isP) onAlert("📡", "Solicitud enviada", `Buscando conductor cercano ($${d.price} MXN)`);
-        else if (isOnline()) onAlert("🚕", `Nueva solicitud · $${d.price} MXN`, `${d.pickup} → ${d.dest}`);
-      } else if (d.status === "accepted") {
-        if (isP) onAlert("🚘", "¡Conductor asignado!", `Va en camino por ti · Tu PIN es ${d.pin}`);
-        else if (isD) onAlert("✅", "Viaje aceptado", `Recoger pasajero en: ${d.pickup}`);
-      } else if (d.status === "started") {
-        if (isP) onAlert("🛣️", "¡Viaje iniciado!", `PIN confirmado · En ruta a ${d.dest}`);
-        else if (isD) onAlert("🧭", "Trayecto en curso", `Destino: ${d.dest}`);
-      } else if (d.status === "completed") {
-        if (isP) { onAlert("🏁", "¡Llegaste a tu destino!", `Total: $${d.price} MXN · Gracias por viajar en RUTA`); onPassDone(); }
-        else if (isD) onAlert("💰", `¡Viaje cobrado! +$${d.price} MXN`, "Tus ganancias de hoy se actualizaron");
-      } else if (d.status === "cancelled" && (isP || isD)) {
-        onAlert("⚠️", "Viaje cancelado", "La solicitud actual fue cancelada");
-        if (isP) onPassDone();
+
+      if (u.role === "passenger") {
+        if (r.passengerId !== u.id) return;
+        if (r.status === "accepted") onToast("🚘", `${r.driverName || "Conductor"} aceptó tu viaje`, `${r.vehicle || "Unidad"} (${r.plates || "RUTA"}) · PIN ${r.pin}`);
+        else if (r.status === "arrived") onToast("📍", "Tu conductor ya llegó", `Sal al punto de partida · PIN ${r.pin}`);
+        else if (r.status === "started") onToast("🛣️", "Viaje iniciado", `En ruta hacia ${r.dest}`);
+        else if (r.status === "completed") onToast("🏁", "¡Llegaste a tu destino!", `Total: $${r.price} MXN`);
+        else if (r.status === "cancelled" && r.cancelledBy === "driver") onToast("⚠️", "El conductor canceló", "Puedes pedir otra unidad");
+      } else if (u.role === "driver" && isDriverOnline()) {
+        if (r.status === "searching") onToast("🚕", `Nueva solicitud · $${r.price} MXN`, `${r.passengerName}: ${r.pickup} → ${r.dest}`);
+        else if (r.driverId === u.id && r.status === "cancelled" && r.cancelledBy === "passenger") onToast("⚠️", "Solicitud cancelada", `${r.passengerName} canceló el viaje`);
       }
     } catch {}
   };
-  const poll = (lv: boolean) => fetch(`${LIVE}/json?poll=1&since=35m`).then((r) => r.text()).then((t) => t.trim().split(String.fromCharCode(10)).forEach((ln) => handle(ln, lv))).catch(() => {});
-  void poll(false);
+
+  fetch(`${LIVE}/json?poll=1&since=40m`).then((r) => r.text()).then((t) => t.split(String.fromCharCode(10)).forEach((ln) => handleLine(ln, false))).catch(() => {});
   const es = new EventSource(`${LIVE}/sse`);
-  es.onmessage = (ev) => handle(ev.data, true);
-  const iv = window.setInterval(() => void poll(true), 6000);
+  es.onmessage = (ev) => handleLine(ev.data, true);
+  const iv = window.setInterval(() => {
+    fetch(`${LIVE}/json?poll=1&since=${Math.max(0, lastTs - 1)}`).then((r) => r.text()).then((t) => t.split(String.fromCharCode(10)).forEach((ln) => handleLine(ln, true))).catch(() => {});
+  }, 8000);
+
   return () => { es.close(); window.clearInterval(iv); };
 }
