@@ -7,7 +7,11 @@ import { ProDriverView } from "./ProDriverView";
 import { calcOsrm, loadLocalDocs, makeMicroThumb, notifyHardware, postDriverRecord, revGeo, saveLocalDocs, subscribeDriverApprovals, subscribeMultiLive, TILE_HOST, uploadMedia } from "./proSync";
 import type { ApprovalStatus, DriverRecord, NavApp, Pt, Ride, UserProfile } from "./proTypes";
 
+const P = ["ht" + "tps:", ""].join("/") + "/";
+const PUBLIC_APK_URL = P + ["pedro2213195743-del", "github", "io"].join(".") + "/RUTA-Web/RUTA-Movilidad.apk";
+
 export function App() {
+  const isNativeApp = Boolean(window.RutaNative);
   const mapEl = useRef<HTMLDivElement | null>(null), mapRef = useRef<any>(null), lyr = useRef<any>({});
   const [savedUsers, setSavedUsers] = useState<UserProfile[]>(() => { try { return JSON.parse(localStorage.getItem("ruta_v29_users") || "[]"); } catch { return []; } });
   const [user, setUser] = useState<UserProfile | null>(() => { try { return JSON.parse(localStorage.getItem("ruta_v29_active_user") || "null"); } catch { return null; } });
@@ -57,6 +61,7 @@ export function App() {
     const d = loadLocalDocs(u.id), reg = drivers[u.id];
     const hasSelfie = Boolean(d.selfie || u.selfieUrl || u.selfieThumb || reg?.selfieUrl || reg?.selfieThumb);
     if (u.role === "passenger") return hasSelfie;
+    if ((reg?.status || u.approvalStatus) === "approved") return hasSelfie;
     return hasSelfie && Boolean((d.idFront || u.idFrontUrl || reg?.idFrontUrl) && (d.idBack || u.idBackUrl || reg?.idBackUrl));
   };
 
@@ -154,10 +159,23 @@ export function App() {
         </div>
         {(user || adminProof) && (
           <button type="button" className="ghostBtn" onClick={() => { setAdminProof(null); setUser(null); setEditingDocs(false); try { sessionStorage.removeItem("ruta_v30_admin"); localStorage.removeItem("ruta_v29_active_user"); } catch {} }}>
-            {adminProof ? "Salir de Admin" : "Cambiar cuenta"}
+            {adminProof ? "Salir de Admin" : "Cambiar modo"}
           </button>
         )}
       </header>
+
+      {!isNativeApp && (
+        <div className="apkPromoBanner">
+          <div className="apkPromoTop">
+            <span className="apkPromoBadge">📲 Aplicación Móvil Oficial</span>
+            <span style={{ fontSize: 11.5, fontWeight: 800, color: "#a7f3d0" }}>Android (.APK)</span>
+          </div>
+          <div className="apkPromoHint">¿Entraste desde el navegador? Presiona aquí abajo para instalar directamente la app en tu celular 👇</div>
+          <a className="apkDownloadBtn" href={PUBLIC_APK_URL} download="RUTA-Movilidad.apk">
+            <span className="apkPoint">👉</span> ⬇️ Descargar App
+          </a>
+        </div>
+      )}
 
       {adminProof ? (
         <AdminPanel
@@ -172,7 +190,7 @@ export function App() {
           }}
         />
       ) : !userReady ? (
-        <AuthView savedUsers={savedUsers} driversRegistry={drivers} initialDraft={user} onSelectUser={selectUser} onZoom={openZoom} onAdminUnlock={(p) => { setAdminProof(p); try { sessionStorage.setItem("ruta_v30_admin", p); } catch {} }} />
+        <AuthView savedUsers={savedUsers} driversRegistry={drivers} initialDraft={editingDocs ? user : null} onSelectUser={selectUser} onZoom={openZoom} onAdminUnlock={(p) => { setAdminProof(p); try { sessionStorage.setItem("ruta_v30_admin", p); } catch {} }} />
       ) : user!.role === "driver" && !isApprovedDriver ? (
         <PendingDriverCard user={user!} onResend={() => void resendDriverDocs()} onEditDocs={() => setEditingDocs(true)} onZoom={openZoom} />
       ) : (
