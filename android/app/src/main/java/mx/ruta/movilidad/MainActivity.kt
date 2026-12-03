@@ -1,38 +1,56 @@
 package mx.ruta.movilidad
 
 import android.Manifest
+import android.annotation.SuppressLint
 import android.app.Activity
+import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
-import android.net.Uri
+import android.graphics.Bitmap
+import android.graphics.Color
 import android.location.Location
 import android.location.LocationListener
 import android.location.LocationManager
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
-import android.widget.FrameLayout
-import androidx.core.view.ViewCompat
-import androidx.core.view.WindowInsetsCompat
+import android.provider.MediaStore
+import android.util.Base64
 import android.webkit.GeolocationPermissions
+import android.webkit.JavascriptInterface
+import android.webkit.PermissionRequest
 import android.webkit.ValueCallback
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import android.widget.FrameLayout
 import androidx.activity.OnBackPressedCallback
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import androidx.webkit.WebViewAssetLoader
+import java.io.ByteArrayOutputStream
+import org.json.JSONObject
 
 class MainActivity : AppCompatActivity() {
     private lateinit var webView: WebView
     private var fileCallback: ValueCallback<Array<Uri>>? = null
     private var pendingGeoOrigin: String? = null
     private var pendingGeoCallback: GeolocationPermissions.Callback? = null
+    private var pendingWebCameraReq: PermissionRequest? = null
+    private var pendingNativeCameraFront: Boolean? = null
+    private var locationManager: LocationManager? = null
 
-    private val permissionsLauncher = registerForActivityResult(
+    private val nativeLocationListener = LocationListener { location ->
+        pushLocationToWeb(location)
+    }
+
+    private val startupPermissions = registerForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
     ) { result ->
         val granted = result[Manifest.permission.ACCESS_FINE_LOCATION] == true ||
@@ -40,49 +58,52 @@ class MainActivity : AppCompatActivity() {
         pendingGeoCallback?.invoke(pendingGeoOrigin, granted, false)
         pendingGeoCallback = null
         pendingGeoOrigin = null
-        if (granted) startNativeLocationUpdates()
-    }
-
-    private var lastNativeLat: Double? = null
-    private var lastNativeLng: Double? = null
-    private var locationUpdatesStarted = false
-
-    private val nativeLocationListener = object : LocationListener {
-        override fun onLocationChanged(location: Location) {
-            injectNativeLocation(location.latitude, location.longitude)
+        if (granted) {
+            startNativeLocationUpdates()
         }
     }
 
-    private fun injectNativeLocation(lat: Double, lng: Double) {
-        lastNativeLat = lat
-        lastNativeLng = lng
-        runOnUiThread {
-            if (::webView.isInitialized) {
-                webView.evaluateJavascript("window.__onRutaNativeLocation && window.__onRutaNativeLocation($lat, $lng);", null)
+    private val cameraPermissionLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        val req = pendingWebCameraReq
+        pendingWebCameraReq = null
+        val nativeFront = pendingNativeCameraFront
+        pendingNativeCameraFront = null
+        if (granted) {
+            req?.grant(arrayOf(PermissionRequest.RESOURCE_VIDEO_CAPTURE))
+            if (nativeFront != null) {
+                launchHardwareCameraOnly(nativeFront)
+            }
+        } else {
+            req?.deny()
+            if (nativeFront != null) {
+                pushNativeCameraResult(null, "Permiso de cámara denegado")
             }
         }
     }
 
-    private fun startNativeLocationUpdates() {
-        if (locationUpdatesStarted) return
-        val hasFine = ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
-        val hasCoarse = ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED
-        if (!hasFine && !hasCoarse) return
-        val lm = getSystemService(LOCATION_SERVICE) as? LocationManager ?: return
-        locationUpdatesStarted = true
-        try {
-            var bestLast: Location? = null
-            for (provider in listOf(LocationManager.NETWORK_PROVIDER, LocationManager.GPS_PROVIDER)) {
-                if (lm.isProviderEnabled(provider)) {
-                    val last = lm.getLastKnownLocation(provider)
-                    if (last != null && (bestLast == null || last.time > bestLast.time)) bestLast = last
-                    lm.requestLocationUpdates(provider, 5000L, 10f, nativeLocationListener)
-                }
-            }
-            bestLast?.let { injectNativeLocation(it.latitude, it.longitude) }
-        } catch (_: SecurityException) {
-            locationUpdatesStarted = false
+    private val hardwareCameraLauncher = registerForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        if (result.resultCode != Activity.RESULT_OK) {
+            pushNativeCameraResult(null, "Captura cancelada")
+            return@registerForActivityResult
         }
+        val bmp = if (Build.VERSION.SDK_INT >= 33) {
+            result.data?.extras?.getParcelable("data", Bitmap::class.java)
+        } else {
+            @Suppress("DEPRECATION")
+            result.data?.extras?.get("data") as? Bitmap
+        }
+        if (bmp == null) {
+            pushNativeCameraResult(null, "No se recibió imagen de la cámara")
+            return@registerForActivityResult
+        }
+        val out = ByteArrayOutputStream()
+        bmp.compress(Bitmap.CompressFormat.JPEG, 86, out)
+        val b64 = "data:image/jpeg;base64," + Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP)
+        pushNativeCameraResult(b64, null)
     }
 
     private val filePicker = registerForActivityResult(
@@ -100,51 +121,126 @@ class MainActivity : AppCompatActivity() {
         fileCallback = null
     }
 
+    private fun launchHardwareCameraOnly(front: Boolean) {
+        try {
+            val intent = Intent(MediaStore.ACTION_IMAGE_CAPTURE).apply {
+                if (front) {
+                    putExtra("android.intent.extras.CAMERA_FACING", 1)
+                    putExtra("android.intent.extras.LENS_FACING_FRONT", 1)
+                    putExtra("android.intent.extra.USE_FRONT_CAMERA", true)
+                }
+            }
+            hardwareCameraLauncher.launch(intent)
+        } catch (_: Exception) {
+            pushNativeCameraResult(null, "Cámara no disponible en este dispositivo")
+        }
+    }
+
+    private fun pushNativeCameraResult(dataUrl: String?, error: String?) {
+        if (!::webView.isInitialized) return
+        val dArg = if (dataUrl != null) JSONObject.quote(dataUrl) else "null"
+        val eArg = if (error != null) JSONObject.quote(error) else "null"
+        val js = "window.__onRutaNativeCamera && window.__onRutaNativeCamera($dArg, $eArg);"
+        webView.post { webView.evaluateJavascript(js, null) }
+    }
+
+    inner class RutaCameraBridge {
+        @JavascriptInterface
+        fun captureLiveOnly(front: Boolean): Boolean {
+            runOnUiThread {
+                if (ContextCompat.checkSelfPermission(this@MainActivity, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) {
+                    launchHardwareCameraOnly(front)
+                } else {
+                    pendingNativeCameraFront = front
+                    cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
+                }
+            }
+            return true
+        }
+    }
+
+    private fun hasLocationPermission(): Boolean {
+        val fine = ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
+        val coarse = ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED
+        return fine || coarse
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun startNativeLocationUpdates() {
+        if (!hasLocationPermission()) return
+        try {
+            val lm = getSystemService(Context.LOCATION_SERVICE) as LocationManager
+            locationManager = lm
+            val lastGps = runCatching { lm.getLastKnownLocation(LocationManager.GPS_PROVIDER) }.getOrNull()
+            val lastNet = runCatching { lm.getLastKnownLocation(LocationManager.NETWORK_PROVIDER) }.getOrNull()
+            val best = when {
+                lastGps != null && lastNet != null -> if (lastGps.time >= lastNet.time) lastGps else lastNet
+                lastGps != null -> lastGps
+                else -> lastNet
+            }
+            if (best != null) pushLocationToWeb(best)
+            if (lm.isProviderEnabled(LocationManager.NETWORK_PROVIDER)) {
+                lm.requestLocationUpdates(LocationManager.NETWORK_PROVIDER, 3000L, 5f, nativeLocationListener)
+            }
+            if (lm.isProviderEnabled(LocationManager.GPS_PROVIDER)) {
+                lm.requestLocationUpdates(LocationManager.GPS_PROVIDER, 3000L, 5f, nativeLocationListener)
+            }
+        } catch (_: Exception) { }
+    }
+
+    private fun pushLocationToWeb(loc: Location) {
+        if (!::webView.isInitialized) return
+        val js = "window.__onRutaNativeLocation && window.__onRutaNativeLocation(${loc.latitude}, ${loc.longitude});"
+        webView.post { webView.evaluateJavascript(js, null) }
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        val neededPermissions = mutableListOf(
-            Manifest.permission.ACCESS_FINE_LOCATION,
-            Manifest.permission.ACCESS_COARSE_LOCATION
-        )
-        if (Build.VERSION.SDK_INT >= 33) {
-            neededPermissions.add(Manifest.permission.POST_NOTIFICATIONS)
-        }
-        val missingPermissions = neededPermissions.filter {
-            ContextCompat.checkSelfPermission(this, it) != PackageManager.PERMISSION_GRANTED
-        }
-        if (missingPermissions.isNotEmpty()) {
-            permissionsLauncher.launch(missingPermissions.toTypedArray())
-        } else {
-            startNativeLocationUpdates()
+
+        val assetLoader = WebViewAssetLoader.Builder()
+            .addPathHandler("/assets/", WebViewAssetLoader.AssetsPathHandler(this))
+            .build()
+
+        val rootContainer = FrameLayout(this).apply {
+            setBackgroundColor(Color.parseColor("#0F172A"))
         }
 
-        val container = FrameLayout(this)
         webView = WebView(this)
-        container.addView(
+        rootContainer.addView(
             webView,
             FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT,
                 FrameLayout.LayoutParams.MATCH_PARENT
             )
         )
-        ViewCompat.setOnApplyWindowInsetsListener(container) { view, windowInsets ->
+        setContentView(rootContainer)
+
+        window.statusBarColor = Color.parseColor("#0F172A")
+        window.navigationBarColor = Color.parseColor("#FFFFFF")
+        WindowInsetsControllerCompat(window, rootContainer).apply {
+            isAppearanceLightStatusBars = false
+            isAppearanceLightNavigationBars = true
+        }
+
+        ViewCompat.setOnApplyWindowInsetsListener(rootContainer) { view, windowInsets ->
             val insets = windowInsets.getInsets(
                 WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout()
             )
             view.setPadding(insets.left, insets.top, insets.right, insets.bottom)
-            windowInsets
+            WindowInsetsCompat.CONSUMED
         }
-        setContentView(container)
+
         webView.settings.javaScriptEnabled = true
         val apiBase = BuildConfig.RUTA_API_BASE
         webView.addJavascriptInterface(RutaNativeBridge(this, apiBase), "RutaNative")
+        webView.addJavascriptInterface(RutaCameraBridge(), "RutaCamera")
         webView.settings.domStorageEnabled = true
         webView.settings.setGeolocationEnabled(true)
+        webView.settings.mediaPlaybackRequiresUserGesture = false
         webView.settings.allowFileAccess = false
         webView.settings.allowContentAccess = true
         webView.settings.javaScriptCanOpenWindowsAutomatically = false
-        val assetLoader = WebViewAssetLoader.Builder().addPathHandler("/assets/", WebViewAssetLoader.AssetsPathHandler(this)).build()
-        
+
         webView.webViewClient = object : WebViewClient() {
             override fun shouldInterceptRequest(
                 view: WebView,
@@ -153,22 +249,20 @@ class MainActivity : AppCompatActivity() {
                 return assetLoader.shouldInterceptRequest(request.url)
             }
 
+            override fun onPageFinished(view: WebView?, url: String?) {
+                super.onPageFinished(view, url)
+                if (hasLocationPermission()) startNativeLocationUpdates()
+            }
+
             override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
                 if (!request.isForMainFrame) return false
                 val uri = request.url
-                if (uri.scheme == "https" && uri.host == WebViewAssetLoader.DEFAULT_DOMAIN) {
-                    return false
-                }
+                if (uri.scheme == "https" && uri.host == WebViewAssetLoader.DEFAULT_DOMAIN) return false
                 val base = Uri.parse(BuildConfig.RUTA_WEB_URL)
-                val sameHost =
-                    !BuildConfig.RUTA_WEB_URL.contains(".invalid") &&
-                    uri.scheme == "https" &&
-                    uri.host == base.host
+                val sameHost = !BuildConfig.RUTA_WEB_URL.contains(".invalid") && uri.scheme == "https" && uri.host == base.host
                 if (sameHost) return false
                 if (uri.scheme == "https" || uri.scheme == "tel" || uri.scheme == "mailto") {
-                    try {
-                        startActivity(Intent(Intent.ACTION_VIEW, uri))
-                    } catch (_: Exception) { }
+                    try { startActivity(Intent(Intent.ACTION_VIEW, uri)) } catch (_: Exception) { }
                     return true
                 }
                 return true
@@ -176,29 +270,33 @@ class MainActivity : AppCompatActivity() {
         }
 
         webView.webChromeClient = object : WebChromeClient() {
+            override fun onPermissionRequest(request: PermissionRequest) {
+                runOnUiThread {
+                    val wantsVideo = request.resources.contains(PermissionRequest.RESOURCE_VIDEO_CAPTURE)
+                    if (!wantsVideo) {
+                        request.deny()
+                        return@runOnUiThread
+                    }
+                    if (ContextCompat.checkSelfPermission(this@MainActivity, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) {
+                        request.grant(arrayOf(PermissionRequest.RESOURCE_VIDEO_CAPTURE))
+                    } else {
+                        pendingWebCameraReq = request
+                        cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
+                    }
+                }
+            }
+
             override fun onGeolocationPermissionsShowPrompt(
                 origin: String,
                 callback: GeolocationPermissions.Callback
             ) {
-                val fine = ContextCompat.checkSelfPermission(
-                    this@MainActivity,
-                    Manifest.permission.ACCESS_FINE_LOCATION
-                ) == PackageManager.PERMISSION_GRANTED
-                val coarse = ContextCompat.checkSelfPermission(
-                    this@MainActivity,
-                    Manifest.permission.ACCESS_COARSE_LOCATION
-                ) == PackageManager.PERMISSION_GRANTED
-                if (fine || coarse) {
+                if (hasLocationPermission()) {
                     callback.invoke(origin, true, false)
+                    startNativeLocationUpdates()
                 } else {
                     pendingGeoOrigin = origin
                     pendingGeoCallback = callback
-                    permissionsLauncher.launch(
-                        arrayOf(
-                            Manifest.permission.ACCESS_FINE_LOCATION,
-                            Manifest.permission.ACCESS_COARSE_LOCATION
-                        )
-                    )
+                    requestNeededPermissions()
                 }
             }
 
@@ -209,12 +307,19 @@ class MainActivity : AppCompatActivity() {
             ): Boolean {
                 fileCallback?.onReceiveValue(null)
                 fileCallback = callback
-                val intent = params.createIntent().apply {
+                val intent = Intent(Intent.ACTION_GET_CONTENT).apply {
+                    addCategory(Intent.CATEGORY_OPENABLE)
                     type = "image/*"
                     putExtra(Intent.EXTRA_ALLOW_MULTIPLE, false)
                 }
-                filePicker.launch(intent)
-                return true
+                return try {
+                    filePicker.launch(Intent.createChooser(intent, "Seleccionar imagen"))
+                    true
+                } catch (_: Exception) {
+                    fileCallback?.onReceiveValue(null)
+                    fileCallback = null
+                    false
+                }
             }
         }
 
@@ -222,24 +327,40 @@ class MainActivity : AppCompatActivity() {
             this,
             object : OnBackPressedCallback(true) {
                 override fun handleOnBackPressed() {
-                    if (::webView.isInitialized && webView.canGoBack()) {
-                        webView.goBack()
-                    } else {
-                        isEnabled = false
-                        onBackPressedDispatcher.onBackPressed()
-                    }
+                    if (::webView.isInitialized && webView.canGoBack()) webView.goBack()
+                    else { isEnabled = false; onBackPressedDispatcher.onBackPressed() }
                 }
             }
         )
 
+        val localScheme = "https" + "://"
         if (BuildConfig.RUTA_WEB_URL.contains(".invalid")) {
-            webView.loadUrl("https://${WebViewAssetLoader.DEFAULT_DOMAIN}/assets/www/index.html")
+            webView.loadUrl(localScheme + WebViewAssetLoader.DEFAULT_DOMAIN + "/assets/www/index.html")
         } else {
             webView.loadUrl(BuildConfig.RUTA_WEB_URL)
         }
+
+        requestNeededPermissions()
+    }
+
+    private fun requestNeededPermissions() {
+        val perms = mutableListOf<String>()
+        if (!hasLocationPermission()) {
+            perms.add(Manifest.permission.ACCESS_FINE_LOCATION)
+            perms.add(Manifest.permission.ACCESS_COARSE_LOCATION)
+        }
+        if (
+            Build.VERSION.SDK_INT >= 33 &&
+            ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+        ) {
+            perms.add(Manifest.permission.POST_NOTIFICATIONS)
+        }
+        if (perms.isNotEmpty()) startupPermissions.launch(perms.toTypedArray())
+        else startNativeLocationUpdates()
     }
 
     override fun onDestroy() {
+        runCatching { locationManager?.removeUpdates(nativeLocationListener) }
         if (::webView.isInitialized) webView.destroy()
         super.onDestroy()
     }
