@@ -421,7 +421,7 @@ export async function searchAddresses(q: string, bias: Pt, coloniaFilter = "", e
     rawItems.push({ ...hit, scoreBoost: boost + (osmNum && osmNum === houseNum.split(/\s+/)[0] ? 50 : 20) });
   };
 
-  const tasks: Array<Promise<void>> = [
+  const tasks: Array<Promise<unknown>> = [
     fetchQuick(arcUrl(qArcFull, true))
       .then((r) => r.json())
       .then((j) => (j?.candidates || []).forEach((c: any) => parseArcCand(c, 32)))
