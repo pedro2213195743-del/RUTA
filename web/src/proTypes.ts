@@ -1,6 +1,13 @@
 declare global {
   interface Window {
-    RutaNative?: { notify?: (title: string, body: string) => boolean };
+    RutaNative?: { 
+      getApiBase?: () => string;
+      setApiBase?: (url: string) => void;
+       notify?: (title: string, body: string) => boolean;
+      startTracking?: (rideId: string, accessToken: string) => boolean;
+      stopTracking?: () => boolean;
+      registerPushToken?: (accessToken: string) => boolean;
+    };
     RutaCamera?: { captureLiveOnly?: (front: boolean) => boolean };
     __onRutaNativeCamera?: (dataUrl: string | null, err: string | null) => void;
   }
