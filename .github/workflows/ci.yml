@@ -141,34 +141,34 @@ jobs:
           set -euo pipefail
           mkdir -p dist-release
           APK_SRC=$(find android/app/build/outputs/apk/release -name "*.apk" | head -n 1)
-          cp "$APK_SRC" dist-release/RUTA-Movilidad-v30.0.0.apk
-          zip -rq dist-release/77RUTA_v30_0_Netlify_CI.zip . \
+          cp "$APK_SRC" dist-release/RUTA-Movilidad-v31.0.0.apk
+          zip -rq dist-release/77RUTA_v31_0_Netlify_CI.zip . \
             -x ".git/*" "node_modules/*" "web/node_modules/*" "web/dist/*" "dist/*" "dist-release/*" "android/.gradle/*" "android/build/*" "android/app/build/*"
           ls -lh dist-release/
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
-          name: RUTA-Movilidad-v30.0.0-apk
-          path: dist-release/RUTA-Movilidad-v30.0.0.apk
-      - name: Publish APK to GitHub Releases (v30.0.0)
+          name: RUTA-Movilidad-v31.0.0-apk
+          path: dist-release/RUTA-Movilidad-v31.0.0.apk
+      - name: Publish APK to GitHub Releases (v31.0.0)
         if: github.ref == 'refs/heads/main'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
-          NOTES='RUTA Movilidad v30.0.0 (**RUTA-Movilidad-v30.0.0.apk**): registro independiente multi-pasajero y multi-conductor, buscador exacto de calles y colonias en México, notificaciones sin bucles filtradas por rol, mapa compacto moderno y selector Waze + Google Maps.'
-          if gh release view v30.0.0 >/dev/null 2>&1; then
-            gh release upload v30.0.0 \
-              dist-release/RUTA-Movilidad-v30.0.0.apk \
-              dist-release/77RUTA_v30_0_Netlify_CI.zip \
+          NOTES='RUTA Movilidad v31.0.0 (**RUTA-Movilidad-v31.0.0.apk**): Selfie en vivo obligatoria (cámara directa sin galería) para pasajeros y conductores, carga y cámara de identificación oficial por ambos lados para conductores, validación visual ampliable en Panel de Administrador y visualización de foto + nombre al solicitar y aceptar taxi.'
+          if gh release view v31.0.0 >/dev/null 2>&1; then
+            gh release upload v31.0.0 \
+              dist-release/RUTA-Movilidad-v31.0.0.apk \
+              dist-release/77RUTA_v31_0_Netlify_CI.zip \
               --clobber
-            gh release edit v30.0.0 --title "RUTA Movilidad v30.0.0 — Multi-Usuario (.APK)" --notes "$NOTES" --latest
+            gh release edit v31.0.0 --title "RUTA Movilidad v31.0.0 — App Tipo Uber (.APK)" --notes "$NOTES" --latest
           else
-            gh release create v30.0.0 \
-              dist-release/RUTA-Movilidad-v30.0.0.apk \
-              dist-release/77RUTA_v30_0_Netlify_CI.zip \
+            gh release create v31.0.0 \
+              dist-release/RUTA-Movilidad-v31.0.0.apk \
+              dist-release/77RUTA_v31_0_Netlify_CI.zip \
               --target main \
-              --title "RUTA Movilidad v30.0.0 — Multi-Usuario (.APK)" \
+              --title "RUTA Movilidad v31.0.0 — App Tipo Uber (.APK)" \
               --notes "$NOTES" \
               --latest
           fi
