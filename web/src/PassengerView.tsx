@@ -1,6 +1,6 @@
 import { useRef, useState } from "react";
 import { Avatar } from "./CameraBox";
-import { postRide, searchAddresses } from "./proSync";
+import { formatColoniaLabel, postRide, searchAddresses } from "./proSync";
 import { loadLocalDocs, makeMicroThumb, saveLocalDocs, uploadMedia } from "./proTypes";
 import type { Hit, Pt, Ride, UserProfile } from "./proTypes";
 
@@ -17,23 +17,54 @@ interface Props {
   onZoom: (src: string, title: string) => void;
 }
 
+function attachNumRef(baseLabel: string, rawNumRef: string): string {
+  const ref = rawNumRef.trim();
+  if (!ref) return baseLabel;
+  const cleanRef = ref.replace(/^#\s*/, "");
+  if (baseLabel.toLowerCase().includes(cleanRef.toLowerCase())) return baseLabel;
+  const parts = baseLabel.split(",");
+  if (/^\d+[A-Za-z0-9\-]*$/.test(cleanRef)) {
+    parts[0] = `${parts[0].trim()} #${cleanRef}`;
+    return parts.join(",");
+  }
+  return `${baseLabel} (${ref})`;
+}
+
 export function PassengerView({ user, origin, onSetOrigin, onLocateGps, dest, onSetDest, quote, activeRide, onCreatedRide, onZoom }: Props) {
   const [editingOrigin, setEditingOrigin] = useState(false);
-  const [origQuery, setOrigQuery] = useState(""), [origHits, setOrigHits] = useState<Hit[]>([]);
-  const [destQuery, setDestQuery] = useState(""), [destHits, setDestHits] = useState<Hit[]>([]);
+  const [origQuery, setOrigQuery] = useState(""), [origCol, setOrigCol] = useState(""), [origNum, setOrigNum] = useState("");
+  const [origHits, setOrigHits] = useState<Hit[]>([]), [origLoading, setOrigLoading] = useState(false);
+
+  const [destQuery, setDestQuery] = useState(""), [destCol, setDestCol] = useState(""), [destNum, setDestNum] = useState("");
+  const [destBaseLabel, setDestBaseLabel] = useState("");
+  const [destHits, setDestHits] = useState<Hit[]>([]);
   const [loading, setLoading] = useState(false), [sendingRide, setSendingRide] = useState(false);
   const [chatTxt, setChatTxt] = useState("");
-  const debRef = useRef<number | null>(null);
+  const debDest = useRef<number | null>(null);
+  const debOrig = useRef<number | null>(null);
 
-  const runDest = (val: string, now = false) => {
-    setDestQuery(val);
-    if (debRef.current) window.clearTimeout(debRef.current);
-    if (val.trim().length < 2) { setDestHits([]); setLoading(false); return; }
+  const triggerOrigSearch = (qVal: string, colVal: string, numVal: string, immediate = false) => {
+    if (debOrig.current) window.clearTimeout(debOrig.current);
+    if (qVal.trim().length < 2 && colVal.trim().length < 2) {
+      setOrigHits([]); setOrigLoading(false); return;
+    }
+    setOrigLoading(true);
+    debOrig.current = window.setTimeout(async () => {
+      setOrigHits(await searchAddresses(qVal, origin, colVal, numVal));
+      setOrigLoading(false);
+    }, immediate ? 10 : 280);
+  };
+
+  const triggerDestSearch = (qVal: string, colVal: string, numVal: string, immediate = false) => {
+    if (debDest.current) window.clearTimeout(debDest.current);
+    if (qVal.trim().length < 2 && colVal.trim().length < 2) {
+      setDestHits([]); setLoading(false); return;
+    }
     setLoading(true);
-    debRef.current = window.setTimeout(async () => {
-      setDestHits(await searchAddresses(val, origin));
+    debDest.current = window.setTimeout(async () => {
+      setDestHits(await searchAddresses(qVal, origin, colVal, numVal));
       setLoading(false);
-    }, now ? 10 : 320);
+    }, immediate ? 10 : 280);
   };
 
   const sendChat = () => {
@@ -49,13 +80,14 @@ export function PassengerView({ user, origin, onSetOrigin, onLocateGps, dest, on
     const freshUrl = docs.selfie ? await uploadMedia(docs.selfie, `${user.id}_selfie`) : (user.selfieUrl || "");
     const thumb = docs.selfieThumb || user.selfieThumb || (docs.selfie ? await makeMicroThumb(docs.selfie) : undefined);
     if (docs.selfie && freshUrl) saveLocalDocs(user.id, { ...docs, selfieUrl: freshUrl, selfieThumb: thumb });
+    const finalDestLabel = attachNumRef(destBaseLabel || dest.label, destNum);
     const nr: Ride = {
       id: `r_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`, status: "searching",
       pin: String(Math.floor(1000 + Math.random() * 9000)),
       passengerId: user.id, passengerName: user.name, passengerPhone: user.phone,
       passengerPhoto: freshUrl || user.selfieUrl, passengerThumb: thumb,
       pickup: origin.label, pickupLat: origin.lat, pickupLng: origin.lng,
-      dest: dest.label, destLat: dest.lat, destLng: dest.lng,
+      dest: finalDestLabel, destLat: dest.lat, destLng: dest.lng,
       km: quote.km, min: quote.min, price: quote.mxn, msgs: [], updatedAt: Date.now()
     };
     setSendingRide(false);
@@ -105,13 +137,24 @@ export function PassengerView({ user, origin, onSetOrigin, onLocateGps, dest, on
           </div>
         )}
         {activeRide.status !== "started" && (
-          <button type="button" className="ghostBtn" style={{ width: "100%", padding: 10 }} onClick={() => { void postRide({ ...activeRide, status: "cancelled", cancelledBy: "passenger" }); onSetDest(null); setDestQuery(""); }}>
+          <button type="button" className="ghostBtn" style={{ width: "100%", padding: 10 }} onClick={() => { void postRide({ ...activeRide, status: "cancelled", cancelledBy: "passenger" }); onSetDest(null); setDestQuery(""); setDestCol(""); setDestNum(""); setDestBaseLabel(""); }}>
             Cancelar solicitud
           </button>
         )}
       </div>
     );
   }
+
+  const renderHitRow = (h: Hit, icon: string, onPick: () => void, idx: number) => (
+    <button key={idx} type="button" className="suggestItem" onClick={onPick}>
+      <span style={{ marginTop: 2 }}>{icon}</span>
+      <div style={{ minWidth: 0, flex: 1 }}>
+        <b>{h.name}</b>
+        {h.colonia && <span className="coloniaBadge">{formatColoniaLabel(h.colonia)}</span>}
+        <small>{h.sub}</small>
+      </div>
+    </button>
+  );
 
   return (
     <div className="card" style={{ display: "grid", gap: 11 }}>
@@ -126,15 +169,43 @@ export function PassengerView({ user, origin, onSetOrigin, onLocateGps, dest, on
         {!editingOrigin ? (
           <div style={{ fontSize: 13.5, fontWeight: 700, marginTop: 3 }}>{origin.label}</div>
         ) : (
-          <div style={{ marginTop: 6 }}>
-            <input className="textInput" value={origQuery} onChange={(e) => { const v = e.target.value; setOrigQuery(v); if (v.trim().length >= 2) void searchAddresses(v, origin).then(setOrigHits); else setOrigHits([]); }} placeholder="Escribe calle y número de salida…" />
+          <div style={{ marginTop: 7 }}>
+            <div style={{ display: "flex", gap: 6 }}>
+              <input
+                className="textInput"
+                style={{ padding: "9px 11px", fontSize: 13.5 }}
+                value={origQuery}
+                onChange={(e) => { const v = e.target.value; setOrigQuery(v); triggerOrigSearch(v, origCol, origNum); }}
+                onKeyDown={(e) => e.key === "Enter" && triggerOrigSearch(origQuery, origCol, origNum, true)}
+                placeholder="Calle y número (ej. 141 Poniente 302)…"
+              />
+              <button type="button" className="ghostBtn" style={{ background: "#0f172a", color: "#fff", borderColor: "#0f172a" }} onClick={() => triggerOrigSearch(origQuery, origCol, origNum, true)}>Buscar</button>
+            </div>
+            <div className="addrHelperRow">
+              <input
+                className="miniInput"
+                value={origCol}
+                onChange={(e) => { const c = e.target.value; setOrigCol(c); triggerOrigSearch(origQuery, c, origNum); }}
+                placeholder="Colonia o barrio (opcional)"
+              />
+              <input
+                className="miniInput"
+                value={origNum}
+                onChange={(e) => { const n = e.target.value; setOrigNum(n); if (origQuery.trim().length >= 2) triggerOrigSearch(origQuery, origCol, n); }}
+                placeholder="Núm. / ref. (ej. #14)"
+              />
+            </div>
+            {origLoading && <div style={{ fontSize: 11.5, color: "#059669", fontWeight: 700, marginTop: 5 }}>🔎 Buscando calles y colonias…</div>}
             {origHits.length > 0 && (
               <div className="suggestList">
-                {origHits.map((h, i) => (
-                  <button key={i} type="button" className="suggestItem" onClick={() => { onSetOrigin({ lat: h.lat, lng: h.lng, label: h.name }); setOrigHits([]); setEditingOrigin(false); }}>
-                    <span>📍</span><div><b>{h.name}</b><small>{h.sub}</small></div>
-                  </button>
-                ))}
+                {origHits.map((h, i) =>
+                  renderHitRow(h, "📍", () => {
+                    const lbl = attachNumRef(h.fullLabel || h.name, origNum);
+                    onSetOrigin({ lat: h.lat, lng: h.lng, label: lbl });
+                    setOrigHits([]);
+                    setEditingOrigin(false);
+                  }, i)
+                )}
               </div>
             )}
           </div>
@@ -145,24 +216,65 @@ export function PassengerView({ user, origin, onSetOrigin, onLocateGps, dest, on
         <label className="fieldLabel">¿A dónde vamos?</label>
         <div className="destBox">
           <span>🔍</span>
-          <input className="destInput" value={dest ? destQuery || dest.label : destQuery} onChange={(e) => runDest(e.target.value)} onKeyDown={(e) => e.key === "Enter" && runDest(destQuery, true)} placeholder="Calle, número, colonia o lugar…" />
-          {(destQuery || dest) && <button type="button" className="ghostBtn" style={{ padding: "4px 8px" }} onClick={() => { setDestQuery(""); onSetDest(null); setDestHits([]); }}>✕</button>}
-          <button type="button" className="ghostBtn" style={{ background: "#0f172a", color: "#fff", borderColor: "#0f172a" }} onClick={() => runDest(destQuery, true)}>Buscar</button>
+          <input
+            className="destInput"
+            value={dest && !destQuery ? dest.label : destQuery}
+            onChange={(e) => { const v = e.target.value; setDestQuery(v); triggerDestSearch(v, destCol, destNum); }}
+            onKeyDown={(e) => e.key === "Enter" && triggerDestSearch(destQuery, destCol, destNum, true)}
+            placeholder="Calle y número, colonia o lugar…"
+          />
+          {(destQuery || dest || destCol || destNum) && (
+            <button type="button" className="ghostBtn" style={{ padding: "4px 8px" }} onClick={() => { setDestQuery(""); setDestCol(""); setDestNum(""); setDestBaseLabel(""); onSetDest(null); setDestHits([]); }}>✕</button>
+          )}
+          <button type="button" className="ghostBtn" style={{ background: "#0f172a", color: "#fff", borderColor: "#0f172a" }} onClick={() => triggerDestSearch(destQuery, destCol, destNum, true)}>Buscar</button>
         </div>
-        {loading && <div style={{ fontSize: 12, color: "#64748b", marginTop: 5 }}>Buscando direcciones…</div>}
+        <div className="addrHelperRow">
+          <input
+            className="miniInput"
+            value={destCol}
+            onChange={(e) => { const c = e.target.value; setDestCol(c); triggerDestSearch(destQuery, c, destNum); }}
+            onKeyDown={(e) => e.key === "Enter" && triggerDestSearch(destQuery, destCol, destNum, true)}
+            placeholder="Colonia o barrio (ej. Castillotla)"
+          />
+          <input
+            className="miniInput"
+            value={destNum}
+            onChange={(e) => {
+              const n = e.target.value;
+              setDestNum(n);
+              if (dest) {
+                const base = destBaseLabel || dest.label;
+                onSetDest({ ...dest, label: attachNumRef(base, n) });
+              } else if (destQuery.trim().length >= 2) {
+                triggerDestSearch(destQuery, destCol, n);
+              }
+            }}
+            placeholder="Núm. ext/int o referencia"
+          />
+        </div>
+        {loading && <div style={{ fontSize: 11.5, color: "#059669", fontWeight: 700, marginTop: 5 }}>🔎 Buscando calles, números y colonias…</div>}
         {destHits.length > 0 && (
           <div className="suggestList">
-            {destHits.map((h, i) => (
-              <button key={i} type="button" className="suggestItem" onClick={() => { onSetDest({ lat: h.lat, lng: h.lng, label: h.name }); setDestQuery(h.name); setDestHits([]); }}>
-                <span>🏁</span><div><b>{h.name}</b><small>{h.sub}</small></div>
-              </button>
-            ))}
+            {destHits.map((h, i) =>
+              renderHitRow(h, "🏁", () => {
+                const base = h.fullLabel || h.name;
+                const finalLbl = attachNumRef(base, destNum);
+                setDestBaseLabel(base);
+                onSetDest({ lat: h.lat, lng: h.lng, label: finalLbl });
+                setDestQuery(finalLbl);
+                if (h.colonia && !destCol) setDestCol(h.colonia);
+                setDestHits([]);
+              }, i)
+            )}
           </div>
         )}
       </div>
 
       {dest && quote && (
         <div style={{ background: "#f8fafc", border: "1.5px solid #cbd5e1", borderRadius: 16, padding: 12, display: "grid", gap: 10 }}>
+          <div style={{ fontSize: 12px, color: "#334155", background: "#ecfdf5", border: "1px solid #a7f3d0", borderRadius: 10, padding: "6px 9px", fontWeight: 700 }}>
+            🏁 Destino: <b>{attachNumRef(destBaseLabel || dest.label, destNum)}</b>
+          </div>
           <div className="personBanner" style={{ padding: "8px 10px" }}>
             <Avatar userId={user.id} src={user.selfieUrl} thumb={user.selfieThumb} name={user.name} size={44} onZoom={onZoom} />
             <div style={{ flex: 1, minWidth: 0 }}>
