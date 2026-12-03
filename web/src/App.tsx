@@ -164,18 +164,6 @@ export function App() {
         )}
       </header>
 
-      {!isNativeApp && (
-        <div className="apkPromoBanner">
-          <div className="apkPromoTop">
-            <span className="apkPromoBadge">📲 Aplicación Móvil Oficial</span>
-            <span style={{ fontSize: 11.5, fontWeight: 800, color: "#a7f3d0" }}>Android (.APK)</span>
-          </div>
-          <div className="apkPromoHint">¿Entraste desde el navegador? Presiona aquí abajo para instalar directamente la app en tu celular 👇</div>
-          <a className="apkDownloadBtn" href={PUBLIC_APK_URL} download="RUTA-Movilidad.apk">
-            <span className="apkPoint">👉</span> ⬇️ Descargar App
-          </a>
-        </div>
-      )}
 
       {adminProof ? (
         <AdminPanel
@@ -204,6 +192,15 @@ export function App() {
             ? <PassengerView user={user!} origin={origin} onSetOrigin={(p) => { setOrigin(p); mapRef.current?.setView([p.lat, p.lng], 16); }} onLocateGps={locateGps} dest={dest} onSetDest={setDest} quote={quote} activeRide={myPassRide} onCreatedRide={(r) => setRides((prev) => ({ ...prev, [r.id]: r }))} onZoom={openZoom} />
             : <ProDriverView user={user!} onUpdateNav={(nav: NavApp) => selectUser({ ...user!, navApp: nav })} online={online} onToggleOnline={() => setOnline((v) => !v)} earnings={earnings} onAddEarn={(amt) => setEarnings((e) => { const n = e + amt; try { localStorage.setItem(earnKey, String(n)); } catch {} return n; })} openRides={openRides} activeRide={myDrvRide} onIgnore={(id) => setIgnoredIds((p) => [...p, id])} onToast={showToast} onZoom={openZoom} />}
         </>
+      )}
+
+      {!isNativeApp && (
+        <div className="apkBottomBar">
+          <div className="apkBottomText">📲 ¿Usas Android? Instala la app</div>
+          <a className="apkDownloadBtn" href={PUBLIC_APK_URL} download="RUTA-Movilidad.apk">
+            <span className="apkPoint">👉</span> ⬇️ Descargar App
+          </a>
+        </div>
       )}
     </div>
   );
