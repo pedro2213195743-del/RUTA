@@ -20,6 +20,7 @@ export function AuthView({ savedUsers, driversRegistry, initialDraft, onSelectUs
   const [navApp, setNavApp] = useState<NavApp>(initialDraft?.navApp || "waze");
   const [selfie, setSelfie] = useState(""), [idFront, setIdFront] = useState(""), [idBack, setIdBack] = useState("");
   const [camTarget, setCamTarget] = useState<null | "selfie" | "front" | "back">(null);
+  const [selfieForSaved, setSelfieForSaved] = useState<UserProfile | null>(null);
   const [adminPw, setAdminPw] = useState(""), [showPw, setShowPw] = useState(false);
   const [busy, setBusy] = useState(false), [err, setErr] = useState("");
 
@@ -31,17 +32,37 @@ export function AuthView({ savedUsers, driversRegistry, initialDraft, onSelectUs
     setSelfie(d.selfie || ""); setIdFront(d.idFront || ""); setIdBack(d.idBack || "");
   }, [initialDraft?.id]);
 
-  const pickSaved = (u: UserProfile) => {
-    const d = loadLocalDocs(u.id), reg = driversRegistry[u.id];
-    const hasSelfie = Boolean(d.selfie || u.selfieUrl || u.selfieThumb || reg?.selfieUrl || reg?.selfieThumb);
-    const hasIds = Boolean((d.idFront || u.idFrontUrl || reg?.idFrontUrl) && (d.idBack || u.idBackUrl || reg?.idBackUrl));
-    if (!hasSelfie || (u.role === "driver" && !hasIds)) {
-      setTab(u.role); setName(u.name); setPhone(u.phone); setVehicle(u.vehicle || ""); setPlates(u.plates || "");
-      setSelfie(d.selfie || ""); setIdFront(d.idFront || ""); setIdBack(d.idBack || "");
-      setErr(u.role === "driver" ? "Tómate tu selfie en vivo y sube tu identificación oficial por ambos lados." : "Es indispensable tomarte tu fotografía selfie en vivo para ingresar.");
-      return;
-    }
-    onSelectUser(reg ? { ...u, approvalStatus: reg.status, approvalProof: reg.proof, decidedAt: reg.decidedAt, selfieUrl: reg.selfieUrl || u.selfieUrl, selfieThumb: reg.selfieThumb || u.selfieThumb, idFrontUrl: reg.idFrontUrl || u.idFrontUrl, idBackUrl: reg.idBackUrl || u.idBackUrl } : u);
+  const savedPassenger = savedUsers.find((u) => u.role === "passenger") || null;
+  const savedDriverRaw = savedUsers.find((u) => u.role === "driver") || null;
+  const drvReg = savedDriverRaw ? driversRegistry[savedDriverRaw.id] : undefined;
+  const savedDriver: UserProfile | null = savedDriverRaw
+    ? {
+        ...savedDriverRaw,
+        approvalStatus: drvReg?.status || savedDriverRaw.approvalStatus || "pending",
+        approvalProof: drvReg?.proof || savedDriverRaw.approvalProof,
+        decidedAt: drvReg?.decidedAt || savedDriverRaw.decidedAt,
+        selfieUrl: drvReg?.selfieUrl || savedDriverRaw.selfieUrl,
+        selfieThumb: drvReg?.selfieThumb || savedDriverRaw.selfieThumb,
+        idFrontUrl: drvReg?.idFrontUrl || savedDriverRaw.idFrontUrl,
+        idBackUrl: drvReg?.idBackUrl || savedDriverRaw.idBackUrl
+      }
+    : null;
+
+  const hasUserSelfie = (u: UserProfile | null) => {
+    if (!u) return false;
+    const d = loadLocalDocs(u.id);
+    return Boolean(d.selfie || u.selfieUrl || u.selfieThumb);
+  };
+
+  const completeQuickSelfie = async (target: UserProfile, img: string) => {
+    setBusy(true);
+    const thumb = await makeMicroThumb(img);
+    const sUrl = await uploadMedia(img, `${target.id}_selfie`);
+    const prevDocs = loadLocalDocs(target.id);
+    saveLocalDocs(target.id, { ...prevDocs, selfie: img, selfieUrl: sUrl, selfieThumb: thumb, uploadedAt: Date.now() });
+    setBusy(false);
+    setSelfieForSaved(null);
+    onSelectUser({ ...target, selfieUrl: sUrl, selfieThumb: thumb });
   };
 
   const submitUser = async () => {
@@ -98,42 +119,30 @@ export function AuthView({ savedUsers, driversRegistry, initialDraft, onSelectUs
     setErr(""); setAdminPw(""); onAdminUnlock(proof);
   };
 
+  const passengerAlreadyRegistered = Boolean(savedPassenger && !initialDraft);
+  const driverApproved = Boolean(savedDriver && savedDriver.approvalStatus === "approved" && !initialDraft);
+  const driverPending = Boolean(savedDriver && savedDriver.approvalStatus === "pending" && !initialDraft);
+
   return (
     <div className="card">
-      {camTarget && (
+      {(camTarget || selfieForSaved) && (
         <LiveCameraModal
-          mode={camTarget === "selfie" ? "selfie" : "id"}
-          title={camTarget === "selfie" ? "Selfie en vivo de verificación" : camTarget === "front" ? "Identificación Oficial · Frente" : "Identificación Oficial · Reverso"}
-          onCapture={(img) => { if (camTarget === "selfie") setSelfie(img); else if (camTarget === "front") setIdFront(img); else setIdBack(img); }}
-          onClose={() => setCamTarget(null)}
+          mode={selfieForSaved || camTarget === "selfie" ? "selfie" : "id"}
+          title={selfieForSaved || camTarget === "selfie" ? "Selfie en vivo de verificación" : camTarget === "front" ? "Identificación Oficial · Frente" : "Identificación Oficial · Reverso"}
+          onCapture={(img) => {
+            if (selfieForSaved) { void completeQuickSelfie(selfieForSaved, img); return; }
+            if (camTarget === "selfie") setSelfie(img);
+            else if (camTarget === "front") setIdFront(img);
+            else setIdBack(img);
+          }}
+          onClose={() => { setCamTarget(null); setSelfieForSaved(null); }}
         />
       )}
 
       <div style={{ marginBottom: 12 }}>
-        <h2 style={{ fontSize: 19, fontWeight: 900 }}>Registro e Identidad RUTA</h2>
-        <p style={{ fontSize: 12.5, color: "#64748b", marginTop: 2 }}>Seguridad con fotografía verificada para pasajeros y conductores.</p>
+        <h2 style={{ fontSize: 19, fontWeight: 900 }}>Acceso RUTA</h2>
+        <p style={{ fontSize: 12.5, color: "#64748b", marginTop: 2 }}>Selecciona tu perfil activo en este dispositivo.</p>
       </div>
-
-      {tab !== "admin" && savedUsers.length > 0 && !initialDraft && (
-        <div style={{ marginBottom: 14 }}>
-          <span className="fieldLabel">Cuentas en este dispositivo</span>
-          <div style={{ display: "grid", gap: 6 }}>
-            {savedUsers.map((u) => {
-              const reg = driversRegistry[u.id];
-              const st = u.role === "driver" ? (reg?.status || u.approvalStatus || "pending") : null;
-              return (
-                <button key={u.id} type="button" className="suggestItem" style={{ border: "1px solid #cbd5e1", borderRadius: 12 }} onClick={() => pickSaved(u)}>
-                  <Avatar userId={u.id} src={reg?.selfieUrl || u.selfieUrl} thumb={reg?.selfieThumb || u.selfieThumb} name={u.name} size={38} />
-                  <div style={{ flex: 1, minWidth: 0 }}>
-                    <b>{u.name} · {u.role === "driver" ? (st === "approved" ? "Aprobado ✅" : st === "rejected" ? "No autorizado 🚫" : "En revisión ⏳") : "Pasajero"}</b>
-                    <small>Tel. {u.phone}{u.plates ? ` · ${u.vehicle} (${u.plates})` : ""}</small>
-                  </div>
-                </button>
-              );
-            })}
-          </div>
-        </div>
-      )}
 
       <div className="roleTabs" style={{ gridTemplateColumns: "1fr 1fr 1fr" }}>
         <button type="button" className={tab === "passenger" ? "roleTab active" : "roleTab"} onClick={() => { setTab("passenger"); setErr(""); }}>🙋 Pasajero</button>
@@ -152,6 +161,58 @@ export function AuthView({ savedUsers, driversRegistry, initialDraft, onSelectUs
           </div>
           {err && <div style={{ fontSize: 12.5, color: "#dc2626", fontWeight: 700 }}>{err}</div>}
           <button type="button" className="btnDark" onClick={() => void submitAdmin()}>Entrar al Panel de Administrador</button>
+        </div>
+      ) : tab === "passenger" && passengerAlreadyRegistered && savedPassenger ? (
+        <div style={{ display: "grid", gap: 12 }}>
+          <div className="personBanner" style={{ background: "#ecfdf5", borderColor: "#10b981", padding: 14 }}>
+            <Avatar userId={savedPassenger.id} src={savedPassenger.selfieUrl} thumb={savedPassenger.selfieThumb} name={savedPassenger.name} size={56} onZoom={onZoom} />
+            <div style={{ flex: 1, minWidth: 0 }}>
+              <div style={{ fontSize: 11, fontWeight: 800, color: "#047857", textTransform: "uppercase" }}>Cuenta de Pasajero Registrada ✅</div>
+              <b style={{ fontSize: 16, display: "block", marginTop: 2 }}>{savedPassenger.name}</b>
+              <span style={{ fontSize: 12.5, color: "#334155" }}>Tel. {savedPassenger.phone}</span>
+            </div>
+          </div>
+          {hasUserSelfie(savedPassenger) ? (
+            <button type="button" className="btnPrimary" onClick={() => onSelectUser(savedPassenger)}>
+              Entrar a pedir taxi como {savedPassenger.name.split(" ")[0]}
+            </button>
+          ) : (
+            <button type="button" className="btnPrimary" disabled={busy} onClick={() => setSelfieForSaved(savedPassenger)}>
+              {busy ? "Guardando selfie…" : "📸 Tomar mi selfie en vivo y entrar"}
+            </button>
+          )}
+        </div>
+      ) : tab === "driver" && driverApproved && savedDriver ? (
+        <div style={{ display: "grid", gap: 12 }}>
+          <div className="personBanner" style={{ background: "#ecfdf5", borderColor: "#10b981", padding: 14 }}>
+            <Avatar userId={savedDriver.id} src={savedDriver.selfieUrl} thumb={savedDriver.selfieThumb} name={savedDriver.name} size={56} onZoom={onZoom} />
+            <div style={{ flex: 1, minWidth: 0 }}>
+              <div style={{ fontSize: 11, fontWeight: 800, color: "#047857", textTransform: "uppercase" }}>Conductor Aprobado ✅</div>
+              <b style={{ fontSize: 16, display: "block", marginTop: 2 }}>{savedDriver.name}</b>
+              <span style={{ fontSize: 12.5, color: "#334155" }}>{savedDriver.vehicle} · Placas <b>{savedDriver.plates}</b></span>
+            </div>
+          </div>
+          {hasUserSelfie(savedDriver) ? (
+            <button type="button" className="btnPrimary" onClick={() => onSelectUser(savedDriver)}>
+              Entrar a Modo Conductor
+            </button>
+          ) : (
+            <button type="button" className="btnPrimary" disabled={busy} onClick={() => setSelfieForSaved(savedDriver)}>
+              {busy ? "Guardando selfie…" : "📸 Tomar mi selfie en vivo y entrar"}
+            </button>
+          )}
+        </div>
+      ) : tab === "driver" && driverPending && savedDriver ? (
+        <div style={{ display: "grid", gap: 12 }}>
+          <div className="personBanner" style={{ background: "#fffbeb", borderColor: "#fde68a", padding: 14 }}>
+            <Avatar userId={savedDriver.id} src={savedDriver.selfieUrl} thumb={savedDriver.selfieThumb} name={savedDriver.name} size={54} onZoom={onZoom} />
+            <div style={{ flex: 1, minWidth: 0 }}>
+              <div style={{ fontSize: 11, fontWeight: 800, color: "#b45309", textTransform: "uppercase" }}>Solicitud en revisión ⏳</div>
+              <b style={{ fontSize: 15.5, display: "block", marginTop: 2 }}>{savedDriver.name}</b>
+              <span style={{ fontSize: 12, color: "#475569" }}>{savedDriver.vehicle} ({savedDriver.plates}) · En espera del Administrador</span>
+            </div>
+          </div>
+          <button type="button" className="btnDark" onClick={() => onSelectUser(savedDriver)}>Ver estado de mi solicitud</button>
         </div>
       ) : (
         <div style={{ display: "grid", gap: 10 }}>
