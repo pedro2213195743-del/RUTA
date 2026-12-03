@@ -1,6 +1,6 @@
 import { useRef, useState } from "react";
 import { Avatar } from "./CameraBox";
-import { formatColoniaLabel, postRide, searchAddresses } from "./proSync";
+import { describeRutaTariff, formatColoniaLabel, postRide, searchAddresses } from "./proSync";
 import { loadLocalDocs, makeMicroThumb, saveLocalDocs, uploadMedia } from "./proTypes";
 import type { Hit, Pt, Ride, UserProfile } from "./proTypes";
 
@@ -279,7 +279,7 @@ export function PassengerView({ user, origin, onSetOrigin, onLocateGps, dest, on
             <Avatar userId={user.id} src={user.selfieUrl} thumb={user.selfieThumb} name={user.name} size={44} onZoom={onZoom} />
             <div style={{ flex: 1, minWidth: 0 }}>
               <b style={{ fontSize: 13.5, display: "block" }}>Pasajero: {user.name}</b>
-              <span style={{ fontSize: 11.5, color: "#64748b" }}>{quote.km} km · ~{quote.min} min · $15/km</span>
+           <span style={{ fontSize: 11.5, color: "#64748b" }}>{quote.km} km · ~{quote.min} min · {describeRutaTariff(quote.km)}</span>   
             </div>
             <strong style={{ fontSize: 19, color: "#0f172a" }}>${quote.mxn} MXN</strong>
           </div>
