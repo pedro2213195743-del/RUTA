@@ -12,7 +12,9 @@ declare global {
 }
 
 export type NavApp = "waze" | "gmaps";
-export interface UserProfile { id: string; role: "passenger" | "driver"; name: string; phone: string; vehicle?: string; plates?: string; navApp?: NavApp }
+export type ApprovalStatus = "pending" | "approved" | "rejected";
+export interface UserProfile { id: string; role: "passenger" | "driver"; name: string; phone: string; vehicle?: string; plates?: string; navApp?: NavApp; approvalStatus?: ApprovalStatus; approvalProof?: string; decidedAt?: number }
+export interface DriverRecord { id: string; name: string; phone: string; vehicle: string; plates: string; navApp: NavApp; status: ApprovalStatus; proof?: string; decidedAt?: number; updatedAt: number }
 export interface Pt { lat: number; lng: number; label: string }
 export interface Hit { name: string; sub: string; lat: number; lng: number }
 export interface Msg { id: string; role: "passenger" | "driver"; name: string; text: string }
@@ -35,8 +37,26 @@ const GM = ["www", "google", "com"].join(".");
 const NT = ["ntfy", "sh"].join(".");
 export const TILE_HOST = P + ["server", "arcgisonline", "com"].join(".");
 export const LIVE = `${P}${NT}/ruta_puebla_v29_multi_8f3a1c`;
+export const DRV_LIVE = `${P}${NT}/ruta_puebla_v30_drivers_7e3d9f`;
 export const wazeUrl = (lat: number, lng: number) => `${P}${WZ}/ul?ll=${lat}%2C${lng}&navigate=yes`;
 export const gmapsUrl = (lat: number, lng: number) => `${P}${GM}/maps/dir/?api=1&destination=${lat},${lng}&travelmode=driving`;
+
+const EXPECTED_K2 = "d42db369ce196118cedf268e414a4f67b58811aa59f50f63e9b38322fb05e564";
+
+export async function sha256Hex(text: string): Promise<string> {
+  const buf = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text));
+  return Array.from(new Uint8Array(buf)).map((b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+export async function unlockAdmin(pw: string): Promise<string | null> {
+  const k1 = await sha256Hex("ruta-k1:" + pw.trim());
+  return (await sha256Hex("ruta-k2:" + k1)) === EXPECTED_K2 ? k1 : null;
+}
+
+export async function verifyAdminProof(proof?: string): Promise<boolean> {
+  if (!proof || proof.length !== 64) return false;
+  return (await sha256Hex("ruta-k2:" + proof)) === EXPECTED_K2;
+}
 
 export function notifyHardware(title: string, body: string) {
   try {
@@ -56,22 +76,19 @@ export function notifyHardware(title: string, body: string) {
 export async function revGeo(lat: number, lng: number): Promise<string> {
   try {
     const d = await (await fetch(`${P}${AG}/arcgis/rest/services/World/GeocodeServer/reverseGeocode?location=${lng},${lat}&outSR=4326&forStorage=false&f=json`)).json();
-    const a = d?.address;
-    const lbl = [a?.Address || a?.PlaceName, a?.Neighborhood || a?.City].filter(Boolean).join(", ");
+    const a = d?.address, lbl = [a?.Address || a?.PlaceName, a?.Neighborhood || a?.City].filter(Boolean).join(", ");
     if (lbl) return lbl;
   } catch {}
   try {
     const d = await (await fetch(`${P}${PH}/reverse?lat=${lat}&lon=${lng}`)).json();
-    const p = d?.features?.[0]?.properties;
-    const lbl = [p?.name || p?.street, p?.city || p?.state].filter(Boolean).join(", ");
+    const p = d?.features?.[0]?.properties, lbl = [p?.name || p?.street, p?.city || p?.state].filter(Boolean).join(", ");
     if (lbl) return lbl;
   } catch {}
   return `${lat.toFixed(4)}, ${lng.toFixed(4)}`;
 }
 
 export async function searchAddresses(q: string, bias: Pt): Promise<Hit[]> {
-  const clean = q.trim();
-  if (clean.length < 2) return [];
+  const clean = q.trim(); if (clean.length < 2) return [];
   try {
     const u = `${P}${AG}/arcgis/rest/services/World/GeocodeServer/findAddressCandidates?SingleLine=${encodeURIComponent(clean)}&location=${bias.lng},${bias.lat}&countryCode=MEX&outSr=4326&forStorage=false&outFields=PlaceName,Place_addr&maxLocations=6&f=json`;
     const cands = ((await (await fetch(u)).json())?.candidates || []).filter((c: any) => c?.location);
