@@ -1,10 +1,10 @@
-import { LIVE } from "./proTypes";
-import type { Ride, UserProfile } from "./proTypes";
+import { DRV_LIVE, LIVE, verifyAdminProof } from "./proTypes";
+import type { DriverRecord, Ride, UserProfile } from "./proTypes";
 
 export * from "./proTypes";
 
-export const postRide = (ride: Ride) =>
-  fetch(LIVE, { method: "POST", body: JSON.stringify({ ...ride, updatedAt: Date.now() }) }).catch(() => {});
+export const postRide = (ride: Ride) => fetch(LIVE, { method: "POST", body: JSON.stringify({ ...ride, updatedAt: Date.now() }) }).catch(() => {});
+export const postDriverRecord = (rec: DriverRecord) => fetch(DRV_LIVE, { method: "POST", body: JSON.stringify({ ...rec, updatedAt: Date.now() }) }).catch(() => {});
 
 export function subscribeMultiLive(
   getUser: () => UserProfile | null,
@@ -12,48 +12,31 @@ export function subscribeMultiLive(
   onRidesUpdate: (updater: (prev: Record<string, Ride>) => Record<string, Ride>) => void,
   onToast: (ic: string, t: string, b: string) => void
 ) {
-  const seenEnvs = new Set<string>();
-  const seenStates = new Set<string>();
-  try {
-    const raw = sessionStorage.getItem("ruta_v29_seen");
-    if (raw) (JSON.parse(raw) as string[]).forEach((k) => seenStates.add(k));
-  } catch {}
-  const markState = (k: string) => {
-    seenStates.add(k);
-    try { sessionStorage.setItem("ruta_v29_seen", JSON.stringify(Array.from(seenStates).slice(-250))); } catch {}
-  };
-
+  const seenEnvs = new Set<string>(), seenStates = new Set<string>();
+  try { (JSON.parse(sessionStorage.getItem("ruta_v30_seen") || "[]") as string[]).forEach((k) => seenStates.add(k)); } catch {}
+  const markState = (k: string) => { seenStates.add(k); try { sessionStorage.setItem("ruta_v30_seen", JSON.stringify(Array.from(seenStates).slice(-250))); } catch {} };
   let lastTs = Math.floor(Date.now() / 1000) - 2400;
 
   const handleLine = (line: string, isLive: boolean) => {
     if (!line.trim()) return;
     try {
-      const env = JSON.parse(line);
-      if (env.event && env.event !== "message") return;
+      const env = JSON.parse(line); if (env.event && env.event !== "message") return;
       if (env.id) { if (seenEnvs.has(env.id)) return; seenEnvs.add(env.id); }
       if (typeof env.time === "number" && env.time > lastTs) lastTs = env.time;
       const r: Ride = typeof env.message === "string" ? JSON.parse(env.message) : env;
       if (!r?.id || !r?.status) return;
-
-      const mc = Array.isArray(r.msgs) ? r.msgs.length : 0;
-      const stateKey = `${r.id}:${r.status}:${mc}`;
-      onRidesUpdate((prev) => {
-        const old = prev[r.id];
-        if (old && old.updatedAt > (r.updatedAt || 0)) return prev;
-        return { ...prev, [r.id]: r };
-      });
-
+      const mc = Array.isArray(r.msgs) ? r.msgs.length : 0, stateKey = `${r.id}:${r.status}:${mc}`;
+      onRidesUpdate((prev) => (!prev[r.id] || (r.updatedAt || 0) >= (prev[r.id].updatedAt || 0) ? { ...prev, [r.id]: r } : prev));
       if (!isLive || seenStates.has(stateKey)) { markState(stateKey); return; }
-      const hadSameStatus = Array.from(seenStates).some((k) => k.startsWith(`${r.id}:${r.status}:`));
+      const hadSame = Array.from(seenStates).some((k) => k.startsWith(`${r.id}:${r.status}:`));
       markState(stateKey);
+      const u = getUser(); if (!u) return;
+      const isApprovedDrv = u.role === "driver" && u.approvalStatus === "approved";
 
-      const u = getUser();
-      if (!u) return;
-
-      if (hadSameStatus && mc > 0) {
+      if (hadSame && mc > 0) {
         const lm = r.msgs[mc - 1];
         if (u.role === "passenger" && r.passengerId === u.id && lm.role === "driver") onToast("💬", r.driverName || "Conductor", lm.text);
-        else if (u.role === "driver" && r.driverId === u.id && lm.role === "passenger") onToast("💬", r.passengerName, lm.text);
+        else if (isApprovedDrv && r.driverId === u.id && lm.role === "passenger") onToast("💬", r.passengerName, lm.text);
         return;
       }
 
@@ -64,7 +47,7 @@ export function subscribeMultiLive(
         else if (r.status === "started") onToast("🛣️", "Viaje iniciado", `En ruta hacia ${r.dest}`);
         else if (r.status === "completed") onToast("🏁", "¡Llegaste a tu destino!", `Total: $${r.price} MXN`);
         else if (r.status === "cancelled" && r.cancelledBy === "driver") onToast("⚠️", "El conductor canceló", "Puedes pedir otra unidad");
-      } else if (u.role === "driver" && isDriverOnline()) {
+      } else if (isApprovedDrv && isDriverOnline()) {
         if (r.status === "searching") onToast("🚕", `Nueva solicitud · $${r.price} MXN`, `${r.passengerName}: ${r.pickup} → ${r.dest}`);
         else if (r.driverId === u.id && r.status === "cancelled" && r.cancelledBy === "passenger") onToast("⚠️", "Solicitud cancelada", `${r.passengerName} canceló el viaje`);
       }
@@ -72,11 +55,52 @@ export function subscribeMultiLive(
   };
 
   fetch(`${LIVE}/json?poll=1&since=40m`).then((r) => r.text()).then((t) => t.split(String.fromCharCode(10)).forEach((ln) => handleLine(ln, false))).catch(() => {});
-  const es = new EventSource(`${LIVE}/sse`);
-  es.onmessage = (ev) => handleLine(ev.data, true);
-  const iv = window.setInterval(() => {
-    fetch(`${LIVE}/json?poll=1&since=${Math.max(0, lastTs - 1)}`).then((r) => r.text()).then((t) => t.split(String.fromCharCode(10)).forEach((ln) => handleLine(ln, true))).catch(() => {});
-  }, 8000);
+  const es = new EventSource(`${LIVE}/sse`); es.onmessage = (ev) => handleLine(ev.data, true);
+  const iv = window.setInterval(() => { fetch(`${LIVE}/json?poll=1&since=${Math.max(0, lastTs - 1)}`).then((r) => r.text()).then((t) => t.split(String.fromCharCode(10)).forEach((ln) => handleLine(ln, true))).catch(() => {}); }, 8000);
+  return () => { es.close(); window.clearInterval(iv); };
+}
 
+export function subscribeDriverApprovals(
+  getCtx: () => { user: UserProfile | null; isAdmin: boolean },
+  onDriversUpdate: (updater: (prev: Record<string, DriverRecord>) => Record<string, DriverRecord>) => void,
+  onToast: (ic: string, t: string, b: string) => void
+) {
+  const seenEnvs = new Set<string>(), seenDrvStates = new Set<string>();
+  let lastTs = Math.floor(Date.now() / 1000) - 43000;
+
+  const handleLine = async (line: string, isLive: boolean) => {
+    if (!line.trim()) return;
+    try {
+      const env = JSON.parse(line); if (env.event && env.event !== "message") return;
+      if (env.id) { if (seenEnvs.has(env.id)) return; seenEnvs.add(env.id); }
+      if (typeof env.time === "number" && env.time > lastTs) lastTs = env.time;
+      const d: DriverRecord = typeof env.message === "string" ? JSON.parse(env.message) : env;
+      if (!d?.id || !d?.status) return;
+      if ((d.status === "approved" || d.status === "rejected") && !(await verifyAdminProof(d.proof))) return;
+
+      const sk = `${d.id}:${d.status}:${d.decidedAt || 0}`;
+      onDriversUpdate((prev) => {
+        const cur = prev[d.id];
+        if (cur && (cur.decidedAt || 0) > (d.decidedAt || 0)) return prev;
+        if (cur && cur.status !== "pending" && d.status === "pending" && (cur.decidedAt || 0) > 0) return prev;
+        const next = { ...prev, [d.id]: d };
+        try { localStorage.setItem("ruta_v30_drv_registry", JSON.stringify(next)); } catch {}
+        return next;
+      });
+
+      if (!isLive || seenDrvStates.has(sk)) { seenDrvStates.add(sk); return; }
+      seenDrvStates.add(sk);
+      const { user, isAdmin } = getCtx();
+      if (isAdmin && d.status === "pending") onToast("🛡️", "Nueva solicitud de conductor", `${d.name} · ${d.vehicle} (${d.plates})`);
+      else if (user?.role === "driver" && user.id === d.id) {
+        if (d.status === "approved") onToast("✅", "¡Cuenta aprobada!", "El administrador autorizó tu acceso para aceptar viajes");
+        else if (d.status === "rejected") onToast("🚫", "Acceso no autorizado", "El administrador pausó o rechazó tu cuenta de conductor");
+      }
+    } catch {}
+  };
+
+  fetch(`${DRV_LIVE}/json?poll=1&since=all`).then((r) => r.text()).then((t) => t.split(String.fromCharCode(10)).forEach((ln) => void handleLine(ln, false))).catch(() => {});
+  const es = new EventSource(`${DRV_LIVE}/sse`); es.onmessage = (ev) => void handleLine(ev.data, true);
+  const iv = window.setInterval(() => { fetch(`${DRV_LIVE}/json?poll=1&since=${Math.max(0, lastTs - 1)}`).then((r) => r.text()).then((t) => t.split(String.fromCharCode(10)).forEach((ln) => void handleLine(ln, true))).catch(() => {}); }, 8000);
   return () => { es.close(); window.clearInterval(iv); };
 }
