@@ -28,8 +28,8 @@ android {
         applicationId = "mx.ruta.movilidad"
         minSdk = 26
         targetSdk = 35
-           versionCode = 12
-        versionName = "33.0.0"
+           versionCode = 13
+        versionName = "34.0.0"
         buildConfigField("String", "RUTA_WEB_URL", "\"$rutaWebUrl\"")
         buildConfigField("String", "RUTA_API_BASE", "\"$rutaApiBase\"")
     }
