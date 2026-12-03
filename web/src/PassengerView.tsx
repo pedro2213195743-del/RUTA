@@ -272,7 +272,7 @@ export function PassengerView({ user, origin, onSetOrigin, onLocateGps, dest, on
 
       {dest && quote && (
         <div style={{ background: "#f8fafc", border: "1.5px solid #cbd5e1", borderRadius: 16, padding: 12, display: "grid", gap: 10 }}>
-          <div style={{ fontSize: 12px, color: "#334155", background: "#ecfdf5", border: "1px solid #a7f3d0", borderRadius: 10, padding: "6px 9px", fontWeight: 700 }}>
+          <div style={{ fontSize: 12, color: "#334155", background: "#ecfdf5", border: "1px solid #a7f3d0", borderRadius: 10, padding: "6px 9px", fontWeight: 700 }}>
             🏁 Destino: <b>{attachNumRef(destBaseLabel || dest.label, destNum)}</b>
           </div>
           <div className="personBanner" style={{ padding: "8px 10px" }}>
