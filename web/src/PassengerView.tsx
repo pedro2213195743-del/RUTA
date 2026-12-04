@@ -20,10 +20,10 @@ interface Props {
 function attachNumRef(baseLabel: string, rawNumRef: string): string {
   const ref = rawNumRef.trim();
   if (!ref) return baseLabel;
-  const cleanRef = ref.replace(/^#\s*/, "");
+  const cleanRef = ref.replace(/^#+/, "").trim();
   if (baseLabel.toLowerCase().includes(cleanRef.toLowerCase())) return baseLabel;
   const parts = baseLabel.split(",");
-  if (/^\d+[A-Za-z0-9\-]*$/.test(cleanRef)) {
+  if (/^[0-9]+[A-Za-z0-9-]*$/.test(cleanRef)) {
     parts[0] = `${parts[0].trim()} #${cleanRef}`;
     return parts.join(",");
   }
@@ -279,7 +279,7 @@ export function PassengerView({ user, origin, onSetOrigin, onLocateGps, dest, on
             <Avatar userId={user.id} src={user.selfieUrl} thumb={user.selfieThumb} name={user.name} size={44} onZoom={onZoom} />
             <div style={{ flex: 1, minWidth: 0 }}>
               <b style={{ fontSize: 13.5, display: "block" }}>Pasajero: {user.name}</b>
-           <span style={{ fontSize: 11.5, color: "#64748b" }}>{quote.km} km · ~{quote.min} min · {describeRutaTariff(quote.km)}</span>   
+              <span style={{ fontSize: 11.5, color: "#64748b" }}>{quote.km} km · ~{quote.min} min · {describeRutaTariff(quote.km)}</span>
             </div>
             <strong style={{ fontSize: 19, color: "#0f172a" }}>${quote.mxn} MXN</strong>
           </div>
