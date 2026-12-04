@@ -145,16 +145,25 @@ export function App() {
     <div className="appPage">
       <PhotoLightbox item={zoomItem} onClose={() => setZoomItem(null)} />
       {toast && <div className="toastCard" role="status" aria-live="polite"><div className="toastIcon">{toast.ic}</div><div className="toastText"><b>{toast.t}</b><span>{toast.b}</span></div><button type="button" className="toastClose" onClick={() => setToast(null)}>✕</button></div>}
-      <header className="topBar">
+      <header className={(user || adminProof) ? "topBar" : "topBar guestMode"}>
         <div className="brandRow">
           {user && !adminProof ? (
             <Avatar userId={user.id} src={user.selfieUrl} thumb={user.selfieThumb} name={user.name} size={38} onZoom={openZoom} />
           ) : (
-            <div className="brandLogo">R</div>
+            <div className="brandLogo">
+              <svg viewBox="10 18 88 84" width="42" height="42" style={{ display: "block" }} aria-hidden="true">
+               <rect x="14" y="24" width="80" height="72" rx="20" fill="#0F172A" />
+               <path fill="#10B981" d="M28,66 L36,44 C37.2,40.4 40.6,38 44.4,38 L63.6,38 C67.4,38 70.8,40.4 72,44 L80,66 L80,78 C80,80.2 78.2,82 76,82 L71,82 C68.8,82 67,80.2 67,78 L67,73 L41,73 L41,78 C41,80.2 39.2,82 37,82 L32,82 C29.8,82 28,80.2 28,78 Z" />
+                <circle cx="40" cy="57" r="4.2" fill="#0F172A" />
+                <circle cx="68" cy="57" r="4.2" fill="#0F172A" />
+                </svg>
+            </div>
           )}
           <div className="userMeta">
             <div className="userName">{adminProof ? "Administrador RUTA" : user ? user.name : "RUTA Movilidad"}</div>
-            <div className="userSub">{adminProof ? "Validación de Conductores e IDs" : user ? (user.role === "driver" ? (isApprovedDriver ? `Conductor Verificado · ${user.plates}` : "Conductor · Validación pendiente") : `Pasajero Verificado · ${user.phone}`) : "Pasajeros · Conductores · Admin"}</div>
+            {(user || adminProof) && (
+                    <div className="userSub">{adminProof ? "Validación de Conductores e IDs" : user?.role === "driver" ? (isApprovedDriver ? `Conductor Verificado · ${user.plates}` : "Conductor · Validación pendiente") : `Pasajero Verificado · ${user?.phone}`}</div>
+                  )}
           </div>
         </div>
         {(user || adminProof) && (
