@@ -2,6 +2,9 @@ import { useEffect, useRef, useState } from "react";
 import { api, getAccessToken } from "./api";
 import type { AuthenticatedUser, DocumentItem, DriverStatus, RideHistoryEntry } from "./api";
 import { IneUploadSlot, LiveCameraModal } from "./CameraBox";
+import { MunicipalitySelector } from "./MunicipalitySelector";
+import { INITIAL_OPERATING_HUB } from "./municipalitiesCatalog";
+import type { CoverageMunicipality } from "./municipalitiesCatalog";
 import { buildGoogleMapsNavigationUrl, buildWazeNavigationUrl } from "./utils";
 
 type NavApp = "waze" | "gmaps";
@@ -38,6 +41,9 @@ export function ProDriverView({
   const [showHistory, setShowHistory] = useState(false);
   const [historyRides, setHistoryRides] = useState<RideHistoryEntry[]>([]);
   const [loadingHistory, setLoadingHistory] = useState(false);
+  const [operatingMunicipalityCode, setOperatingMunicipalityCode] = useState<string>(
+    INITIAL_OPERATING_HUB.inegiCode
+  );
   const [navPref, setNavPref] = useState<NavApp>("waze");
   const [availableRides, setAvailableRides] = useState<any[]>([]);
   const [activeRide, setActiveRide] = useState<any | null>(null);
@@ -70,6 +76,7 @@ export function ProDriverView({
             id: created.applicationId,
             status: created.status,
             is_online: false,
+            operating_municipality_code: INITIAL_OPERATING_HUB.inegiCode,
             rejection_reason: null,
             documents: []
           };
@@ -79,6 +86,9 @@ export function ProDriverView({
       setApplicationId(mine.id);
       setDriverStatus(mine.status);
       setOnline(Boolean(mine.is_online ?? mine.status === "authorized"));
+      if (mine.operating_municipality_code) {
+        setOperatingMunicipalityCode(mine.operating_municipality_code);
+      }
       setRejectionReason(mine.rejection_reason ?? null);
       setDocuments(mine.documents || []);
     } catch (err: any) {
@@ -488,6 +498,24 @@ export function ProDriverView({
           {online ? "Pausar recepción" : "Ponerme disponible"}
         </button>
       </div>
+
+      <MunicipalitySelector
+        label="Municipio base de operación (Puebla 217 · Tlaxcala 60)"
+        value={operatingMunicipalityCode}
+        onChange={(m: CoverageMunicipality) => {
+          setOperatingMunicipalityCode(m.inegiCode);
+          void api
+            .updateDriverMunicipality(m.inegiCode)
+            .then(() =>
+              onToast(
+                "🗺️",
+                "Municipio base actualizado",
+                `${m.name}, ${m.stateName} (Clave INEGI ${m.inegiCode})`
+              )
+            )
+            .catch(() => {});
+        }}
+      />
 
       <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
         <span style={{ fontSize: 12, fontWeight: 700, color: "#475569" }}>Navegador preferido:</span>

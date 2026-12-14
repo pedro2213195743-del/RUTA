@@ -7,6 +7,12 @@ import type {
   RideHistoryEntry,
   RouteQuoteOption
 } from "./api";
+import { MunicipalitySelector } from "./MunicipalitySelector";
+import {
+  INITIAL_OPERATING_HUB,
+  getMunicipalityByCode
+} from "./municipalitiesCatalog";
+import type { CoverageMunicipality } from "./municipalitiesCatalog";
 import {
   classifyGpsAccuracy,
   createPlacesSessionToken,
@@ -77,6 +83,12 @@ export function PassengerView({
   const [selectedQuoteId, setSelectedQuoteId] = useState<string>("");
   const [quoting, setQuoting] = useState(false);
   const [passengerCount, setPassengerCount] = useState<number>(1);
+  const [originMunicipalityCode, setOriginMunicipalityCode] = useState<string>(
+    INITIAL_OPERATING_HUB.inegiCode
+  );
+  const [destMunicipalityCode, setDestMunicipalityCode] = useState<string>(
+    INITIAL_OPERATING_HUB.inegiCode
+  );
   const [requestingRide, setRequestingRide] = useState(false);
 
   const [activeRide, setActiveRide] = useState<any | null>(null);
@@ -175,7 +187,9 @@ export function PassengerView({
           origin: { latitude: origin.lat, longitude: origin.lng },
           destination: { latitude: destination.lat, longitude: destination.lng },
           originLabel: origin.label,
-          destinationLabel: destination.label
+          destinationLabel: destination.label,
+          originMunicipalityCode,
+          destinationMunicipalityCode: destMunicipalityCode
         });
         if (cancelled) return;
         setQuotes(res.routes);
@@ -203,6 +217,8 @@ export function PassengerView({
     originConfirmed,
     destination?.lat,
     destination?.lng,
+    originMunicipalityCode,
+    destMunicipalityCode,
     Boolean(activeRide)
   ]);
 
@@ -368,7 +384,12 @@ export function PassengerView({
     }
     originDebRef.current = window.setTimeout(async () => {
       try {
-        const res = await api.autocompletePlaces(text.trim(), originSessionRef.current, {
+        const mun = getMunicipalityByCode(originMunicipalityCode);
+        const scopedInput =
+          mun && !text.toLowerCase().includes(mun.name.toLowerCase())
+            ? `${text.trim()}, ${mun.name}, ${mun.stateName}`
+            : text.trim();
+        const res = await api.autocompletePlaces(scopedInput, originSessionRef.current, {
           latitude: origin.lat,
           longitude: origin.lng
         });
@@ -433,7 +454,12 @@ export function PassengerView({
     }
     destDebRef.current = window.setTimeout(async () => {
       try {
-        const res = await api.autocompletePlaces(text.trim(), destSessionRef.current, {
+        const mun = getMunicipalityByCode(destMunicipalityCode);
+        const scopedInput =
+          mun && !text.toLowerCase().includes(mun.name.toLowerCase())
+            ? `${text.trim()}, ${mun.name}, ${mun.stateName}`
+            : text.trim();
+        const res = await api.autocompletePlaces(scopedInput, destSessionRef.current, {
           latitude: origin.lat,
           longitude: origin.lng
         });
@@ -974,8 +1000,82 @@ export function PassengerView({
     : null;
   const gpsAccuracyInfo = classifyGpsAccuracy(origin.accuracyMeters);
 
+  const locateMunicipalityPoint = async (
+    mun: CoverageMunicipality,
+    target: "origin" | "destination"
+  ) => {
+    if (mun.isInitialHub) {
+      if (target === "origin") {
+        onSetOrigin({
+          lat: INITIAL_OPERATING_HUB.latitude,
+          lng: INITIAL_OPERATING_HUB.longitude,
+          label: INITIAL_OPERATING_HUB.fullLabel,
+          accuracyMeters: null,
+          source: "manual"
+        });
+        setEditingOrigin(false);
+      } else {
+        onSetDestination({
+          lat: INITIAL_OPERATING_HUB.latitude,
+          lng: INITIAL_OPERATING_HUB.longitude,
+          label: INITIAL_OPERATING_HUB.fullLabel,
+          source: "manual"
+        });
+        setDestQuery(INITIAL_OPERATING_HUB.fullLabel);
+      }
+      return;
+    }
+
+    setErrMsg("");
+    try {
+      const searchQ = `${mun.seatName}, ${mun.name}, ${mun.stateName}, México`;
+      const res = await api.searchPlaces(searchQ, {
+        latitude: origin.lat,
+        longitude: origin.lng
+      });
+      const first = res.places?.[0];
+      if (!first) {
+        setErrMsg(`Escribe una calle o referencia en ${mun.name}, ${mun.stateName}.`);
+        return;
+      }
+      const label = `${first.name || mun.seatName}, ${mun.name}, ${mun.stateName}`;
+      if (target === "origin") {
+        onSetOrigin({
+          lat: first.location.latitude,
+          lng: first.location.longitude,
+          label,
+          accuracyMeters: null,
+          source: "manual"
+        });
+        setEditingOrigin(false);
+      } else {
+        onSetDestination({
+          lat: first.location.latitude,
+          lng: first.location.longitude,
+          label,
+          source: "manual"
+        });
+        setDestQuery(label);
+      }
+    } catch (err: any) {
+      setErrMsg(err?.message || `Selecciona en el mapa o escribe la dirección en ${mun.name}.`);
+    }
+  };
+
   return (
     <div className="card" style={{ display: "grid", gap: 12 }}>
+      <MunicipalitySelector
+        label="Municipio de partida (Cobertura Puebla 217 · Tlaxcala 60)"
+        value={originMunicipalityCode}
+        onChange={(m) => setOriginMunicipalityCode(m.inegiCode)}
+        helperActionLabel={
+          originMunicipalityCode === INITIAL_OPERATING_HUB.inegiCode
+            ? "Fijar San Bernabé"
+            : "Ubicar cabecera"
+        }
+        onHelperAction={(m) => void locateMunicipalityPoint(m, "origin")}
+      />
+
       <div
         style={{
           background: originConfirmed ? "#f8fafc" : "#fffbeb",
@@ -1129,6 +1229,18 @@ export function PassengerView({
           </div>
         )}
       </div>
+
+      <MunicipalitySelector
+        label="Municipio de destino (Puebla 217 · Tlaxcala 60)"
+        value={destMunicipalityCode}
+        onChange={(m) => setDestMunicipalityCode(m.inegiCode)}
+        helperActionLabel={
+          destMunicipalityCode === INITIAL_OPERATING_HUB.inegiCode
+            ? "Ir a San Bernabé"
+            : "Ubicar cabecera"
+        }
+        onHelperAction={(m) => void locateMunicipalityPoint(m, "destination")}
+      />
 
       <div>
         <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 5 }}>

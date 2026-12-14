@@ -3,8 +3,49 @@ import { createHash } from "node:crypto";
 import { pool } from "../db.js";
 import { escapeHtml } from "../domain.js";
 import { asyncHandler } from "../http.js";
+import {
+  INITIAL_OPERATING_HUB,
+  PUEBLA_MUNICIPALITY_COUNT,
+  TLAXCALA_MUNICIPALITY_COUNT,
+  TOTAL_COVERAGE_MUNICIPALITY_COUNT,
+  searchCoverageMunicipalities
+} from "../municipalitiesCatalog.js";
 
 export const publicShare = Router();
+
+publicShare.get(
+  "/coverage/municipalities",
+  asyncHandler(async (req, res) => {
+    const rawState = typeof req.query.state === "string" ? req.query.state.trim() : "all";
+    const allowedStates = ["all", "Puebla", "Tlaxcala", "21", "29"] as const;
+    if (!allowedStates.includes(rawState as any)) {
+      return res.status(400).json({
+        error: "Estado no válido. Cobertura autorizada únicamente en Puebla (21) y Tlaxcala (29)."
+      });
+    }
+    const query = typeof req.query.q === "string" ? req.query.q : "";
+    const rawLimit = typeof req.query.limit === "string" ? Number(req.query.limit) : 300;
+    const limit = Number.isInteger(rawLimit) && rawLimit > 0 && rawLimit <= 300 ? rawLimit : 300;
+
+    const municipalities = searchCoverageMunicipalities({
+      query,
+      state: rawState as (typeof allowedStates)[number],
+      limit
+    });
+
+    res.setHeader("Cache-Control", "public, max-age=300");
+    return res.json({
+      initialHub: INITIAL_OPERATING_HUB,
+      counts: {
+        puebla: PUEBLA_MUNICIPALITY_COUNT,
+        tlaxcala: TLAXCALA_MUNICIPALITY_COUNT,
+        total: TOTAL_COVERAGE_MUNICIPALITY_COUNT
+      },
+      totalMatched: municipalities.length,
+      municipalities
+    });
+  })
+);
 
 publicShare.get(
   "/public/trips/:token",

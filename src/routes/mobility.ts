@@ -12,6 +12,10 @@ import {
   separationMetersBetweenPoints
 } from "../domain.js";
 import { asyncHandler, requireUuidParams } from "../http.js";
+import {
+  getMunicipalityByCode,
+  isValidCoverageMunicipalityCode
+} from "../municipalitiesCatalog.js";
 import { logger } from "../logger.js";
 import { notifyUser } from "../notifications.js";
 
@@ -29,11 +33,21 @@ const mexicoPointSchema = z
     message: "Las coordenadas deben ser válidas y ubicarse dentro de México"
   });
 
+const municipalityCodeSchema = z
+  .string()
+  .trim()
+  .refine((code) => isValidCoverageMunicipalityCode(code), {
+    message:
+      "Municipio fuera del catálogo oficial INEGI de Puebla (217) y Tlaxcala (60)."
+  });
+
 const quoteSchema = z.object({
   origin: mexicoPointSchema,
   destination: mexicoPointSchema,
   originLabel: z.string().trim().min(2).max(250),
-  destinationLabel: z.string().trim().min(2).max(250)
+  destinationLabel: z.string().trim().min(2).max(250),
+  originMunicipalityCode: municipalityCodeSchema.optional(),
+  destinationMunicipalityCode: municipalityCodeSchema.optional()
 });
 
 function resolveBiasCenter(bias?: { latitude: number; longitude: number }) {
@@ -424,8 +438,9 @@ mobility.post(
         const quotedPrice = priceForMeters(r.distanceMeters);
         const saved = await pool.query(
           `INSERT INTO route_quotes(user_id, origin_label, destination_label, origin_lat, origin_lng,
-             destination_lat, destination_lng, route_polyline, route_meters, price_mxn, expires_at)
-           VALUES($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, NOW() + INTERVAL '10 minutes')
+             destination_lat, destination_lng, origin_municipality_code, destination_municipality_code,
+             route_polyline, route_meters, price_mxn, expires_at)
+           VALUES($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, NOW() + INTERVAL '10 minutes')
            RETURNING id, expires_at`,
           [
             req.auth!.userId,
@@ -435,6 +450,8 @@ mobility.post(
             parsed.data.origin.longitude,
             parsed.data.destination.latitude,
             parsed.data.destination.longitude,
+            parsed.data.originMunicipalityCode ?? null,
+            parsed.data.destinationMunicipalityCode ?? null,
             r.polyline.encodedPolyline,
             r.distanceMeters,
             quotedPrice
@@ -600,6 +617,39 @@ mobility.get(
   })
 );
 
+mobility.patch(
+  "/driver/municipality",
+  asyncHandler(async (req, res) => {
+    if (req.auth?.role !== "driver") {
+      return res.status(403).json({ error: "Acceso exclusivo para conductores." });
+    }
+    const parsed = z.object({ municipalityCode: municipalityCodeSchema }).safeParse(req.body);
+    if (!parsed.success) {
+      return res.status(400).json({
+        error:
+          parsed.error.issues[0]?.message ||
+          "Selecciona un municipio válido de Puebla o Tlaxcala."
+      });
+    }
+    const mun = getMunicipalityByCode(parsed.data.municipalityCode)!;
+    const updated = await pool.query(
+      `UPDATE driver_applications
+       SET operating_municipality_code = $2, updated_at = NOW()
+       WHERE user_id = $1
+       RETURNING id, operating_municipality_code`,
+      [req.auth.userId, mun.inegiCode]
+    );
+    if (!updated.rowCount) {
+      return res.status(404).json({ error: "Expediente de conductor no encontrado." });
+    }
+    return res.json({
+      operatingMunicipalityCode: mun.inegiCode,
+      municipalityName: mun.name,
+      stateName: mun.stateName
+    });
+  })
+);
+
 mobility.post(
   "/driver/availability",
   asyncHandler(async (req, res) => {
@@ -718,9 +768,10 @@ mobility.post(
       const q = quote.rows[0];
       const result = await client.query(
         `INSERT INTO rides(passenger_id, origin_label, destination_label, origin_lat, origin_lng,
-           destination_lat, destination_lng, route_polyline, route_meters, quoted_price_mxn, passenger_count)
-         VALUES($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
-         RETURNING id, status, origin_label, destination_label, origin_lat, origin_lng, destination_lat, destination_lng, route_polyline, route_meters, quoted_price_mxn, passenger_count, quoted_at`,
+           destination_lat, destination_lng, origin_municipality_code, destination_municipality_code,
+           route_polyline, route_meters, quoted_price_mxn, passenger_count)
+         VALUES($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
+         RETURNING id, status, origin_label, destination_label, origin_lat, origin_lng, destination_lat, destination_lng, origin_municipality_code, destination_municipality_code, route_polyline, route_meters, quoted_price_mxn, passenger_count, quoted_at`,
         [
           req.auth!.userId,
           q.origin_label,
@@ -729,6 +780,8 @@ mobility.post(
           q.origin_lng,
           q.destination_lat,
           q.destination_lng,
+          q.origin_municipality_code ?? null,
+          q.destination_municipality_code ?? null,
           q.route_polyline,
           q.route_meters,
           q.price_mxn,

@@ -768,7 +768,9 @@ driverDocuments.get(
   "/applications/mine",
   asyncHandler(async (req, res) => {
     const result = await pool.query(
-      `SELECT a.id, a.status, a.is_online, a.availability_updated_at, a.submitted_at, a.rejection_reason,
+      `SELECT a.id, a.status, a.is_online, a.availability_updated_at, a.operating_municipality_code,
+         cm.name AS operating_municipality_name, cm.state_name AS operating_state_name,
+         a.submitted_at, a.rejection_reason,
          COALESCE(json_agg(json_build_object(
            'id', d.id,
            'type', d.document_type,
@@ -776,9 +778,10 @@ driverDocuments.get(
            'uploadedAt', d.uploaded_at
          )) FILTER (WHERE d.id IS NOT NULL), '[]') AS documents
        FROM driver_applications a
+       LEFT JOIN coverage_municipalities cm ON cm.inegi_code = a.operating_municipality_code
        LEFT JOIN driver_documents d ON d.application_id = a.id
        WHERE a.user_id = $1
-       GROUP BY a.id`,
+       GROUP BY a.id, cm.name, cm.state_name`,
       [req.auth!.userId]
     );
     if (!result.rowCount) {

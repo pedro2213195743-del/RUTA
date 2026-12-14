@@ -135,10 +135,10 @@ test("Frontend utils: decodificación de polilínea, proyección SVG, duraciones
   assert.equal(sanitizeCsvCell(150.25), `"150.25"`);
 });
 
-test("Integridad estructural de migraciones SQL (000 a 019) y configuración CI/Netlify", () => {
+test("Integridad estructural de migraciones SQL (000 a 020) y configuración CI/Netlify", () => {
   const migrationsDir = path.join(rootDir, "migrations");
   const files = fs.readdirSync(migrationsDir).filter((f) => f.endsWith(".sql")).sort();
-  assert.equal(files.length, 20, "Deben existir exactamente las migraciones 000 a 019");
+  assert.equal(files.length, 21, "Deben existir exactamente las migraciones 000 a 020");
   files.forEach((file, idx) => {
     const prefix = String(idx).padStart(3, "0");
     assert.ok(file.startsWith(`${prefix}_`), `Orden numérico esperado ${prefix}_ en ${file}`);
@@ -426,4 +426,72 @@ test("Fase 6 — Sistema de Viajes: disponibilidad en línea en BD, notificacion
   assert.match(mobilityTs, /"\/notifications\/inbox"/);
   assert.match(mobilityTs, /"\/rides\/history"/);
   assert.match(mobilityTs, /notifyAvailableAuthorizedDrivers/);
+});
+
+test("Fase 7 — Cobertura Geográfica Oficial INEGI: 217 municipios de Puebla, 60 de Tlaxcala y punto inicial San Bernabé Temoxtitla", async () => {
+  const catalog = await import("../dist/municipalitiesCatalog.js");
+
+  assert.equal(catalog.PUEBLA_MUNICIPALITY_COUNT, 217);
+  assert.equal(catalog.TLAXCALA_MUNICIPALITY_COUNT, 60);
+  assert.equal(catalog.TOTAL_COVERAGE_MUNICIPALITY_COUNT, 277);
+  assert.equal(catalog.COVERAGE_MUNICIPALITIES.length, 277);
+
+  // Sincronía exacta entre catálogo de backend y catálogo del selector frontend
+  const backendRaw = fs.readFileSync(path.join(rootDir, "src", "municipalitiesCatalog.ts"), "utf8");
+  const frontendRaw = fs.readFileSync(
+    path.join(rootDir, "web", "src", "municipalitiesCatalog.ts"),
+    "utf8"
+  );
+  assert.equal(backendRaw, frontendRaw);
+
+  // Verificar las 217 claves INEGI continuas de Puebla (21001..21217) y 60 de Tlaxcala (29001..29060)
+  for (let i = 1; i <= 217; i++) {
+    const code = `21${String(i).padStart(3, "0")}`;
+    const mun = catalog.getMunicipalityByCode(code);
+    assert.ok(mun, `Falta clave INEGI de Puebla ${code}`);
+    assert.equal(mun.stateName, "Puebla");
+  }
+  for (let i = 1; i <= 60; i++) {
+    const code = `29${String(i).padStart(3, "0")}`;
+    const mun = catalog.getMunicipalityByCode(code);
+    assert.ok(mun, `Falta clave INEGI de Tlaxcala ${code}`);
+    assert.equal(mun.stateName, "Tlaxcala");
+  }
+
+  // Punto de operación inicial: San Bernabé Temoxtitla, Ocoyucan, Puebla (21106)
+  assert.equal(catalog.INITIAL_OPERATING_HUB.inegiCode, "21106");
+  assert.equal(catalog.INITIAL_OPERATING_HUB.municipalityName, "Ocoyucan");
+  assert.equal(catalog.INITIAL_OPERATING_HUB.locality, "San Bernabé Temoxtitla");
+
+  const defaultOrder = catalog.searchCoverageMunicipalities();
+  assert.equal(defaultOrder.length, 277);
+  assert.equal(defaultOrder[0].inegiCode, "21106");
+
+  // Búsqueda sin acentos por nombre, localidad inicial o cabecera municipal
+  assert.equal(
+    catalog.searchCoverageMunicipalities({ query: "san bernabe temoxtitla" })[0]?.inegiCode,
+    "21106"
+  );
+  assert.equal(
+    catalog.searchCoverageMunicipalities({ query: "ciudad serdan" })[0]?.inegiCode,
+    "21045"
+  );
+  assert.equal(catalog.searchCoverageMunicipalities({ query: "zacatlan" })[0]?.inegiCode, "21208");
+  assert.equal(catalog.searchCoverageMunicipalities({ query: "apizaco" })[0]?.inegiCode, "29005");
+  assert.equal(
+    catalog.searchCoverageMunicipalities({ query: "zitlaltepec" })[0]?.inegiCode,
+    "29037"
+  );
+  assert.equal(
+    catalog.searchCoverageMunicipalities({ query: "ziltlaltepec" })[0]?.inegiCode,
+    "29037"
+  );
+  assert.equal(
+    catalog.searchCoverageMunicipalities({ state: "Puebla" }).length,
+    217
+  );
+  assert.equal(
+    catalog.searchCoverageMunicipalities({ state: "Tlaxcala" }).length,
+    60
+  );
 });

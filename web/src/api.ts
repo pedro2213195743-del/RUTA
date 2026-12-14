@@ -376,11 +376,36 @@ export const api = {
       body: JSON.stringify({ latitude, longitude })
     }),
 
+  getCoverageMunicipalities: (params?: { state?: string; q?: string }) => {
+    const qs = new URLSearchParams();
+    if (params?.state) qs.set("state", params.state);
+    if (params?.q) qs.set("q", params.q);
+    const suffix = qs.toString() ? `?${qs.toString()}` : "";
+    return request<{
+      initialHub: any;
+      counts: { puebla: number; tlaxcala: number; total: number };
+      totalMatched: number;
+      municipalities: any[];
+    }>(`/coverage/municipalities${suffix}`, {}, false);
+  },
+
+  updateDriverMunicipality: (municipalityCode: string) =>
+    request<{
+      operatingMunicipalityCode: string;
+      municipalityName: string;
+      stateName: string;
+    }>("/driver/municipality", {
+      method: "PATCH",
+      body: JSON.stringify({ municipalityCode })
+    }),
+
   quoteRoute: (payload: {
     origin: { latitude: number; longitude: number };
     destination: { latitude: number; longitude: number };
     originLabel: string;
     destinationLabel: string;
+    originMunicipalityCode?: string;
+    destinationMunicipalityCode?: string;
   }) =>
     request<{ routes: RouteQuoteOption[] }>("/routes/quote", {
       method: "POST",
@@ -543,6 +568,9 @@ export const api = {
       status: DriverStatus;
       is_online?: boolean;
       availability_updated_at?: string;
+      operating_municipality_code?: string;
+      operating_municipality_name?: string;
+      operating_state_name?: string;
       rejection_reason?: string | null;
       documents: DocumentItem[];
     }>("/driver/applications/mine"),

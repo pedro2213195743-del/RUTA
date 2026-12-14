@@ -207,7 +207,7 @@ function formatIsoDateInTimeZone(date, timeZone) {
   return `${year}-${month}-${day}`;
 }
 
-test("Flujo integral HTTP + PostgreSQL + Google Places (New) & Routes API (Fases 2, 3, 4, 5 y 6)", async (t) => {
+test("Flujo integral HTTP + PostgreSQL + Google Places (New) & Routes API (Fases 2, 3, 4, 5, 6 y 7)", async (t) => {
   const app = createApp();
   const server = await new Promise((resolve) => {
     const s = app.listen(0, "127.0.0.1", () => resolve(s));
@@ -929,4 +929,69 @@ test("Flujo integral HTTP + PostgreSQL + Google Places (New) & Routes API (Fases
   assert.equal(driverHistItem.my_rating.stars, 5);
   assert.equal(driverHistItem.received_rating.stars, 5);
   assert.equal(driverHistItem.can_rate, false);
+
+  // 12. Fase 7: Cobertura Geográfica Buscable (217 municipios de Puebla + 60 de Tlaxcala, punto inicial San Bernabé Temoxtitla, Ocoyucan)
+  const covAll = await apiCall("/api/coverage/municipalities", "");
+  assert.equal(covAll.status, 200);
+  assert.equal(covAll.data.counts.puebla, 217);
+  assert.equal(covAll.data.counts.tlaxcala, 60);
+  assert.equal(covAll.data.counts.total, 277);
+  assert.equal(covAll.data.municipalities.length, 277);
+  assert.equal(covAll.data.initialHub.inegiCode, "21106");
+  assert.equal(covAll.data.initialHub.fullLabel, "San Bernabé Temoxtitla, Ocoyucan, Puebla");
+
+  const covPuebla = await apiCall("/api/coverage/municipalities?state=Puebla", "");
+  assert.equal(covPuebla.status, 200);
+  assert.equal(covPuebla.data.municipalities.length, 217);
+
+  const covTlaxcala = await apiCall("/api/coverage/municipalities?state=Tlaxcala", "");
+  assert.equal(covTlaxcala.status, 200);
+  assert.equal(covTlaxcala.data.municipalities.length, 60);
+
+  const covInvalidState = await apiCall("/api/coverage/municipalities?state=Oaxaca", "");
+  assert.equal(covInvalidState.status, 400);
+
+  const covTemoxtitla = await apiCall("/api/coverage/municipalities?q=temoxtitla", "");
+  assert.equal(covTemoxtitla.status, 200);
+  assert.equal(covTemoxtitla.data.municipalities[0].inegiCode, "21106");
+
+  const covHuamantla = await apiCall("/api/coverage/municipalities?q=huamantla", "");
+  assert.equal(covHuamantla.status, 200);
+  assert.equal(covHuamantla.data.municipalities[0].inegiCode, "29013");
+
+  // Actualizar municipio base de operación del conductor y rechazar códigos inventados
+  const drvMunOk = await apiCall("/api/driver/municipality", winningDriver.token, "PATCH", {
+    municipalityCode: "29005"
+  });
+  assert.equal(drvMunOk.status, 200);
+  assert.equal(drvMunOk.data.municipalityName, "Apizaco");
+  assert.equal(drvMunOk.data.stateName, "Tlaxcala");
+
+  const drvMunBad = await apiCall("/api/driver/municipality", winningDriver.token, "PATCH", {
+    municipalityCode: "99999"
+  });
+  assert.equal(drvMunBad.status, 400);
+
+  // Cotización intermunicipal Ocoyucan (21106) -> Tlaxcala (29033) aplica exactamente la misma tarifa de $15.00 MXN/km
+  const interMunQuote = await apiCall("/api/routes/quote", fase6PassengerToken, "POST", {
+    origin: { latitude: 18.9692, longitude: -98.2481 },
+    destination: { latitude: 19.3182, longitude: -98.2375 },
+    originLabel: "San Bernabé Temoxtitla, Ocoyucan, Puebla",
+    destinationLabel: "Tlaxcala de Xicohténcatl, Tlaxcala",
+    originMunicipalityCode: "21106",
+    destinationMunicipalityCode: "29033"
+  });
+  assert.equal(interMunQuote.status, 200);
+  assert.equal(interMunQuote.data.tariffMxnPerKm, 15);
+
+  // Rechazar cotización con código municipal inexistente / fuera de Puebla-Tlaxcala
+  const invalidMunQuote = await apiCall("/api/routes/quote", fase6PassengerToken, "POST", {
+    origin: { latitude: 18.9692, longitude: -98.2481 },
+    destination: { latitude: 19.3182, longitude: -98.2375 },
+    originLabel: "San Bernabé Temoxtitla",
+    destinationLabel: "Destino fuera de catálogo",
+    originMunicipalityCode: "21106",
+    destinationMunicipalityCode: "21999"
+  });
+  assert.equal(invalidMunQuote.status, 400);
 });
