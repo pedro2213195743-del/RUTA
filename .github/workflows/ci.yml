@@ -282,9 +282,9 @@ jobs:
       - name: Publish Chofí Web App to gh-pages
         if: steps.check_secrets.outputs.ready == 'true' && github.ref == 'refs/heads/main'
         run: |
-        set -euo pipefail && rm -rf /tmp/chofi-pages && mkdir -p /tmp/chofi-pages
-        cp -r web/dist/* /tmp/chofi-pages/ && cp /tmp/chofi-pages/index.html /tmp/chofi-pages/404.html && touch /tmp/chofi-pages/.nojekyll
-        if [ -f "dist-release/Chofi-Movilidad.apk" ]; then cp dist-release/Chofi-Movilidad.apk /tmp/chofi-pages/Chofi-Movilidad.apk; fi
-        cd /tmp/chofi-pages && git init -b gh-pages && git config user.name "github-actions[bot]" && git config user.email "github-actions[bot]@users.noreply.github.com"
-        git add -A && git commit -m "Deploy Chofí web" && git push --force "https://x-access-token:${{ secrets.GITHUB_TOKEN }}@github.com/${{ github.repository }}.git" gh-pages
+          set -euo pipefail && rm -rf /tmp/chofi-pages && mkdir -p /tmp/chofi-pages
+          cp -r web/dist/* /tmp/chofi-pages/ && cp /tmp/chofi-pages/index.html /tmp/chofi-pages/404.html && touch /tmp/chofi-pages/.nojekyll
+          if [ -f "dist-release/Chofi-Movilidad.apk" ]; then cp dist-release/Chofi-Movilidad.apk /tmp/chofi-pages/Chofi-Movilidad.apk; fi
+          cd /tmp/chofi-pages && git init -b gh-pages && git config user.name "github-actions[bot]" && git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add -A && git commit -m "Deploy Chofí web" && git push --force "https://x-access-token:${{ secrets.GITHUB_TOKEN }}@github.com/${{ github.repository }}.git" gh-pages
       
