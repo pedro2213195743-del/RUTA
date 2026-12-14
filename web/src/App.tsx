@@ -440,7 +440,7 @@ export function App() {
             </div>
           )}
           <div className="userMeta">
-            <div className="userName">{user ? user.fullName : "RUTA Movilidad"}</div>
+            <div className="userName">{user ? user.fullName : "Chofí"}</div>
             {user && (
               <div className="userSub">
                 {user.role === "admin"
@@ -462,7 +462,7 @@ export function App() {
 
       {booting ? (
         <div className="card" style={{ textAlign: "center", fontSize: 13.5, fontWeight: 700 }}>
-          Validando sesión segura con RUTA…
+          Validando sesión segura con Chofí…
         </div>
       ) : !user ? (
         <AuthView onAuthenticated={refreshAuthenticatedUser} sessionBanner={sessionBanner} />
