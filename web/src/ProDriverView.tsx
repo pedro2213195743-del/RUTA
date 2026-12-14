@@ -505,7 +505,7 @@ export function ProDriverView({
       <div className="driverHero" style={{ marginBottom: 0 }}>
         <div>
           <div style={{ fontSize: 11, fontWeight: 800, color: "#a7f3d0", textTransform: "uppercase" }}>
-            Conductor Autorizado RUTA
+            Conductor Autorizado Chofí
           </div>
           <div style={{ fontSize: 17, fontWeight: 900, marginTop: 2 }}>{user.fullName}</div>
         </div>
