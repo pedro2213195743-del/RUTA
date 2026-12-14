@@ -223,6 +223,37 @@ async function request<T>(
   return body as T;
 }
 
+export interface RideHistoryEntry {
+  id: string;
+  status: string;
+  origin_label: string;
+  destination_label: string;
+  origin_lat: number;
+  origin_lng: number;
+  destination_lat: number;
+  destination_lng: number;
+  route_meters: number;
+  quoted_price_mxn: string;
+  passenger_count: number;
+  created_at: string;
+  accepted_at: string | null;
+  completed_at: string | null;
+  counterpart_name: string | null;
+  my_rating: { stars: number; comment: string | null; created_at: string } | null;
+  received_rating: { stars: number; comment: string | null; created_at: string } | null;
+  can_rate: boolean;
+}
+
+export interface RideNotificationItem {
+  id: string;
+  ride_id: string;
+  event_type: string;
+  title: string;
+  body: string;
+  read_at: string | null;
+  created_at: string;
+}
+
 export const api = {
   getMe: () => request<{ user: AuthenticatedUser }>("/auth/me"),
 
@@ -392,10 +423,32 @@ export const api = {
       quoted_price_mxn: string;
       passenger_count: number;
       created_at: string;
+      accepted_at?: string | null;
       driver_arrived_at: string | null;
+      driver_name?: string | null;
+      driver_rating_average?: number;
+      driver_rating_count?: number;
     }>(`/rides/${id}`),
 
-  availableRides: () => request<{ rides: any[] }>("/driver/rides/available"),
+  getRideHistory: () => request<{ rides: RideHistoryEntry[] }>("/rides/history"),
+
+  getDriverAvailability: () =>
+    request<{ status: DriverStatus; isOnline: boolean; updatedAt: string }>("/driver/availability"),
+
+  setDriverAvailability: (isOnline: boolean) =>
+    request<{ status: DriverStatus; isOnline: boolean; updatedAt: string }>("/driver/availability", {
+      method: "POST",
+      body: JSON.stringify({ isOnline })
+    }),
+
+  getNotificationsInbox: () =>
+    request<{ notifications: RideNotificationItem[]; unreadCount: number }>("/notifications/inbox"),
+
+  markAllNotificationsRead: () =>
+    request<{ success: boolean }>("/notifications/read-all", { method: "POST", body: "{}" }),
+
+  availableRides: () =>
+    request<{ rides: any[]; isOnline?: boolean; hasActiveRide?: boolean }>("/driver/rides/available"),
 
   myActiveDriverRide: () => request<{ ride: any | null }>("/driver/rides/mine"),
 
@@ -488,6 +541,8 @@ export const api = {
     request<{
       id: string;
       status: DriverStatus;
+      is_online?: boolean;
+      availability_updated_at?: string;
       rejection_reason?: string | null;
       documents: DocumentItem[];
     }>("/driver/applications/mine"),

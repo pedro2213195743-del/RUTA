@@ -768,7 +768,7 @@ driverDocuments.get(
   "/applications/mine",
   asyncHandler(async (req, res) => {
     const result = await pool.query(
-      `SELECT a.id, a.status, a.submitted_at, a.rejection_reason,
+      `SELECT a.id, a.status, a.is_online, a.availability_updated_at, a.submitted_at, a.rejection_reason,
          COALESCE(json_agg(json_build_object(
            'id', d.id,
            'type', d.document_type,

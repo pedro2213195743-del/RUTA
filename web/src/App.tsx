@@ -475,6 +475,7 @@ export function App() {
               user={user}
               driverGps={gpsStatus === "locked" ? { lat: origin.lat, lng: origin.lng } : null}
               onActivePolylineChange={setActivePolyline}
+              onPeerLocationChange={setPeerLocation}
               onToast={showToast}
             />
           )}

@@ -4,6 +4,7 @@ import type {
   AuthenticatedUser,
   PlaceAutocompleteSuggestion,
   PlaceCandidate,
+  RideHistoryEntry,
   RouteQuoteOption
 } from "./api";
 import {
@@ -100,6 +101,11 @@ export function PassengerView({
   const [stars, setStars] = useState(5);
   const [ratingComment, setRatingComment] = useState("");
   const [submittingRating, setSubmittingRating] = useState(false);
+  const [sharingMyGps, setSharingMyGps] = useState(false);
+  const [showHistory, setShowHistory] = useState(false);
+  const [historyRides, setHistoryRides] = useState<RideHistoryEntry[]>([]);
+  const [loadingHistory, setLoadingHistory] = useState(false);
+  const [historyRatingId, setHistoryRatingId] = useState<string | null>(null);
 
   const [errMsg, setErrMsg] = useState("");
   const pollBusyRef = useRef(false);
@@ -217,7 +223,13 @@ export function PassengerView({
         setActiveRide((prev: any) => {
           if (prev && prev.status !== fresh.status) {
             if (fresh.status === "accepted") {
-              onToast("🚘", "Conductor asignado", "Un conductor autorizado aceptó tu viaje.");
+              onToast(
+                "🚘",
+                "Confirmación inmediata",
+                `${fresh.driver_name || "Conductor autorizado"} aceptó tu viaje ($${Number(
+                  fresh.quoted_price_mxn
+                ).toFixed(2)} MXN congelados).`
+              );
             } else if (fresh.status === "in_progress") {
               onToast("🛣️", "Viaje en curso", `Rumbo a ${fresh.destination_label}`);
             } else if (fresh.status === "completed") {
@@ -263,6 +275,58 @@ export function PassengerView({
       window.clearInterval(timer);
     };
   }, [activeRide?.id]);
+
+  // Compartir ubicación GPS del pasajero en vivo con el conductor asignado cuando está activado
+  useEffect(() => {
+    if (
+      !sharingMyGps ||
+      !activeRide?.id ||
+      !["accepted", "in_progress"].includes(activeRide.status)
+    ) {
+      return;
+    }
+    const pushPassengerGps = () => {
+      navigator.geolocation?.getCurrentPosition(
+        (pos) => {
+          void api
+            .updateRideLocation(activeRide.id, pos.coords.latitude, pos.coords.longitude)
+            .catch(() => {});
+        },
+        () => {
+          void api.updateRideLocation(activeRide.id, origin.lat, origin.lng).catch(() => {});
+        },
+        { enableHighAccuracy: true, timeout: 5000, maximumAge: 3000 }
+      );
+    };
+    pushPassengerGps();
+    const timer = window.setInterval(pushPassengerGps, 5000);
+    return () => window.clearInterval(timer);
+  }, [sharingMyGps, activeRide?.id, activeRide?.status, origin.lat, origin.lng]);
+
+  const refreshHistory = async () => {
+    setLoadingHistory(true);
+    try {
+      const res = await api.getRideHistory();
+      setHistoryRides(res.rides || []);
+    } catch {
+      // Ignore
+    } finally {
+      setLoadingHistory(false);
+    }
+  };
+
+  const handleRateHistoryRide = async (rideId: string, selectedStars: number) => {
+    setHistoryRatingId(rideId);
+    try {
+      await api.submitRideRating(rideId, selectedStars, "");
+      onToast("⭐", "Calificación guardada", "Tu evaluación quedó registrada en el historial.");
+      await refreshHistory();
+    } catch (err: any) {
+      setErrMsg(err?.message || "No se pudo registrar la calificación.");
+    } finally {
+      setHistoryRatingId(null);
+    }
+  };
 
   // Polling de chat privado cada 3s
   useEffect(() => {
@@ -568,6 +632,7 @@ export function PassengerView({
 
   const closeCompletedRide = () => {
     setActiveRide(null);
+    setSharingMyGps(false);
     setRatingStatus(null);
     setRatingComment("");
     setMessages([]);
@@ -617,6 +682,17 @@ export function PassengerView({
             gap: 5
           }}
         >
+          {activeRide.driver_name && (
+            <div style={{ color: "#047857", fontWeight: 800 }}>
+              Conductor confirmado: {activeRide.driver_name}
+              {Number(activeRide.driver_rating_count || 0) > 0 && (
+                <span style={{ color: "#475569", fontWeight: 700, marginLeft: 6 }}>
+                  ({Number(activeRide.driver_rating_average).toFixed(1)} ★ ·{" "}
+                  {activeRide.driver_rating_count})
+                </span>
+              )}
+            </div>
+          )}
           <div>
             <b>Origen:</b> {activeRide.origin_label}
           </div>
@@ -702,9 +778,34 @@ export function PassengerView({
 
         {["accepted", "in_progress"].includes(activeRide.status) && (
           <div style={{ display: "grid", gap: 8 }}>
+            <button
+              type="button"
+              className="ghostBtn"
+              style={
+                sharingMyGps
+                  ? { background: "#059669", color: "#ffffff", borderColor: "#059669" }
+                  : undefined
+              }
+              onClick={() => {
+                const next = !sharingMyGps;
+                setSharingMyGps(next);
+                onToast(
+                  next ? "📍" : "⏸️",
+                  next ? "Compartiendo tu ubicación" : "Ubicación en pausa",
+                  next
+                    ? "Tu conductor recibe tu posición GPS en vivo durante el servicio."
+                    : "Dejaste de enviar tu ubicación GPS al conductor."
+                );
+              }}
+            >
+              {sharingMyGps
+                ? "Compartiendo mi GPS con conductor (Pausar)"
+                : "Compartir mi ubicación GPS con conductor"}
+            </button>
+
             <div className="navGrid">
               <button type="button" className="ghostBtn" onClick={() => void handleShareRide()}>
-                Compartir viaje
+                Compartir enlace
               </button>
               <button
                 type="button"
@@ -1263,6 +1364,79 @@ export function PassengerView({
           </button>
         </div>
       )}
+
+      <div style={{ borderTop: "1px solid #e2e8f0", paddingTop: 10, display: "grid", gap: 8 }}>
+        <button
+          type="button"
+          className="ghostBtn"
+          onClick={() => {
+            const next = !showHistory;
+            setShowHistory(next);
+            if (next) void refreshHistory();
+          }}
+        >
+          {showHistory ? "Ocultar historial de viajes" : "Ver historial de viajes y calificaciones"}
+        </button>
+
+        {showHistory && (
+          <div style={{ display: "grid", gap: 8, maxHeight: 240, overflowY: "auto" }}>
+            {loadingHistory ? (
+              <div style={{ fontSize: 12.5, color: "#64748b" }}>Cargando historial…</div>
+            ) : historyRides.length === 0 ? (
+              <div style={{ fontSize: 12.5, color: "#64748b" }}>
+                Aún no tienes viajes registrados en tu historial.
+              </div>
+            ) : (
+              historyRides.map((h) => (
+                <div
+                  key={h.id}
+                  style={{
+                    background: "#f8fafc",
+                    border: "1px solid #cbd5e1",
+                    borderRadius: 12,
+                    padding: "9px 11px",
+                    fontSize: 12,
+                    display: "grid",
+                    gap: 4
+                  }}
+                >
+                  <div style={{ display: "flex", justifyContent: "space-between", fontWeight: 800 }}>
+                    <span>{h.status.toUpperCase()}</span>
+                    <span>${Number(h.quoted_price_mxn).toFixed(2)} MXN</span>
+                  </div>
+                  <div>
+                    <b>{h.origin_label}</b> → <b>{h.destination_label}</b>
+                  </div>
+                  <div style={{ color: "#475569" }}>
+                    Conductor: {h.counterpart_name || "Sin asignar"} ·{" "}
+                    {(h.route_meters / 1000).toFixed(2)} km
+                  </div>
+                  <div style={{ color: "#334155" }}>
+                    Tu calificación: {h.my_rating ? `${h.my_rating.stars} ★` : "Pendiente"} · Del conductor:{" "}
+                    {h.received_rating ? `${h.received_rating.stars} ★` : "Sin calificar"}
+                  </div>
+                  {h.can_rate && (
+                    <div style={{ display: "flex", gap: 4, marginTop: 2 }}>
+                      {[1, 2, 3, 4, 5].map((s) => (
+                        <button
+                          key={s}
+                          type="button"
+                          className="ghostBtn"
+                          style={{ flex: 1, padding: "5px 4px" }}
+                          disabled={historyRatingId === h.id}
+                          onClick={() => void handleRateHistoryRide(h.id, s)}
+                        >
+                          {s}★
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              ))
+            )}
+          </div>
+        )}
+      </div>
 
       {errMsg && <div className="statusBanner error">{errMsg}</div>}
     </div>

@@ -116,6 +116,7 @@ BEGIN
     RAISE EXCEPTION 'TEST FAILED: se permitió modificar quoted_price_mxn mientras estaba disponible';
   END IF;
 
+  UPDATE driver_applications SET status = 'authorized' WHERE user_id = u_drv;
   UPDATE rides SET status = 'accepted', driver_id = u_drv, accepted_at = NOW() WHERE id = r_id;
 
   rejected := FALSE;

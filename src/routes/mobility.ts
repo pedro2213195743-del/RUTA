@@ -475,45 +475,198 @@ mobility.post(
   })
 );
 
-async function notifyUserSafely(
-  userId: string,
+type RideNotificationEventType =
+  | "ride_available"
+  | "ride_accepted"
+  | "driver_arrived"
+  | "ride_started"
+  | "ride_completed"
+  | "ride_cancelled"
+  | "ride_message"
+  | "ride_sos";
+
+async function recordAndPushRideNotifications(
+  rideId: string,
+  recipientIds: string[],
+  event: RideNotificationEventType,
   title: string,
   body: string,
-  data: Record<string, string>
+  extraData: Record<string, string> = {}
 ) {
+  const uniqueRecipients = [...new Set(recipientIds.filter(Boolean))];
+  if (uniqueRecipients.length === 0) return 0;
   try {
-    await notifyUser(userId, title, body, data);
+    await pool.query(
+      `INSERT INTO ride_notification_events (ride_id, recipient_user_id, event_type, title, body)
+       SELECT $1, unnest($2::uuid[]), $3, $4, $5`,
+      [rideId, uniqueRecipients, event, title, body]
+    );
   } catch (error) {
-    logger.error("ride_notification_failed", { err: error, event: data.event });
+    logger.error("ride_notification_persist_failed", { err: error, rideId, event });
   }
+
+  const payload = { rideId, event, ...extraData };
+  await Promise.allSettled(
+    uniqueRecipients.map((uid) => notifyUser(uid, title, body, payload))
+  );
+  return uniqueRecipients.length;
 }
 
 async function notifyRidePassengerSafely(
   rideId: string,
   title: string,
   body: string,
-  event: string
+  event: RideNotificationEventType
 ) {
   try {
     const passenger = await pool.query("SELECT passenger_id FROM rides WHERE id=$1", [rideId]);
     if (passenger.rowCount) {
-      await notifyUserSafely(passenger.rows[0].passenger_id, title, body, { rideId, event });
+      await recordAndPushRideNotifications(
+        rideId,
+        [passenger.rows[0].passenger_id],
+        event,
+        title,
+        body
+      );
     }
   } catch (error) {
     logger.error("passenger_notification_lookup_failed", { err: error, rideId, event });
   }
 }
 
-async function notifyDrivers(title: string, body: string, data: Record<string, string>) {
+async function notifyAvailableAuthorizedDrivers(
+  rideId: string,
+  title: string,
+  body: string,
+  event: RideNotificationEventType
+) {
   try {
     const drivers = await pool.query(
-      "SELECT user_id FROM driver_applications WHERE status='authorized'"
+      `SELECT a.user_id
+       FROM driver_applications a
+       JOIN auth_phone_identities p
+         ON p.user_id = a.user_id
+        AND p.role = 'driver'
+        AND p.is_active = TRUE
+       WHERE a.status = 'authorized'
+         AND a.is_online = TRUE
+         AND a.user_id <> COALESCE((SELECT passenger_id FROM rides WHERE id = $1), '00000000-0000-0000-0000-000000000000'::uuid)
+         AND NOT EXISTS (
+           SELECT 1 FROM rides r
+           WHERE r.driver_id = a.user_id
+             AND r.status IN ('accepted', 'in_progress')
+         )`,
+      [rideId]
     );
-    await Promise.all(drivers.rows.map((r: any) => notifyUser(r.user_id, title, body, data)));
+    return await recordAndPushRideNotifications(
+      rideId,
+      drivers.rows.map((r: any) => String(r.user_id)),
+      event,
+      title,
+      body
+    );
   } catch (error) {
-    logger.error("driver_broadcast_failed", { err: error });
+    logger.error("driver_broadcast_failed", { err: error, rideId, event });
+    return 0;
   }
 }
+
+const driverAvailabilitySchema = z.object({
+  isOnline: z.boolean()
+});
+
+mobility.get(
+  "/driver/availability",
+  asyncHandler(async (req, res) => {
+    if (req.auth?.role !== "driver") {
+      return res.status(403).json({ error: "Acceso exclusivo para conductores." });
+    }
+    const result = await pool.query(
+      `SELECT status, is_online, availability_updated_at
+       FROM driver_applications
+       WHERE user_id = $1`,
+      [req.auth.userId]
+    );
+    if (!result.rowCount) {
+      return res.status(404).json({ error: "Aún no tienes un expediente de conductor." });
+    }
+    const row = result.rows[0];
+    res.setHeader("Cache-Control", "no-store");
+    return res.json({
+      status: row.status,
+      isOnline: Boolean(row.is_online && row.status === "authorized"),
+      updatedAt: row.availability_updated_at
+    });
+  })
+);
+
+mobility.post(
+  "/driver/availability",
+  asyncHandler(async (req, res) => {
+    if (req.auth?.role !== "driver") {
+      return res.status(403).json({ error: "Acceso exclusivo para conductores." });
+    }
+    const parsed = driverAvailabilitySchema.safeParse(req.body);
+    if (!parsed.success) {
+      return res.status(400).json({ error: "Indica un valor booleano válido en isOnline." });
+    }
+    const updated = await pool.query(
+      `UPDATE driver_applications
+       SET is_online = $2, availability_updated_at = NOW(), updated_at = NOW()
+       WHERE user_id = $1 AND status = 'authorized'
+       RETURNING status, is_online, availability_updated_at`,
+      [req.auth.userId, parsed.data.isOnline]
+    );
+    if (!updated.rowCount) {
+      return res.status(403).json({
+        error: "Solo los conductores con expediente autorizado pueden activar su disponibilidad."
+      });
+    }
+    return res.json({
+      status: updated.rows[0].status,
+      isOnline: Boolean(updated.rows[0].is_online),
+      updatedAt: updated.rows[0].availability_updated_at
+    });
+  })
+);
+
+mobility.get(
+  "/notifications/inbox",
+  asyncHandler(async (req, res) => {
+    const result = await pool.query(
+      `SELECT id, ride_id, event_type, title, body, read_at, created_at
+       FROM ride_notification_events
+       WHERE recipient_user_id = $1
+       ORDER BY created_at DESC, id DESC
+       LIMIT 50`,
+      [req.auth!.userId]
+    );
+    const unread = await pool.query(
+      `SELECT COUNT(*)::int AS total
+       FROM ride_notification_events
+       WHERE recipient_user_id = $1 AND read_at IS NULL`,
+      [req.auth!.userId]
+    );
+    res.setHeader("Cache-Control", "no-store");
+    return res.json({
+      notifications: result.rows,
+      unreadCount: unread.rows[0]?.total || 0
+    });
+  })
+);
+
+mobility.post(
+  "/notifications/read-all",
+  asyncHandler(async (req, res) => {
+    await pool.query(
+      `UPDATE ride_notification_events
+       SET read_at = NOW()
+       WHERE recipient_user_id = $1 AND read_at IS NULL`,
+      [req.auth!.userId]
+    );
+    return res.json({ success: true });
+  })
+);
 
 const rideSchema = z.object({
   quoteId: z.string().uuid(),
@@ -589,11 +742,13 @@ mobility.post(
       );
       await client.query("COMMIT");
       const ride = result.rows[0];
-      void notifyDrivers("Nuevo viaje disponible", `Servicio hacia ${q.destination_label}`, {
-        rideId: String(ride.id),
-        event: "ride_available"
-      });
-      return res.status(201).json(ride);
+      const notifiedDrivers = await notifyAvailableAuthorizedDrivers(
+        String(ride.id),
+        "Nuevo viaje disponible",
+        `Servicio hacia ${q.destination_label} (${parsed.data.passengerCount} pasajero(s))`,
+        "ride_available"
+      );
+      return res.status(201).json({ ...ride, notifiedDrivers });
     } catch {
       await client.query("ROLLBACK").catch(() => undefined);
       return res.status(500).json({ error: "No se pudo crear el viaje" });
@@ -603,7 +758,7 @@ mobility.post(
   })
 );
 
-// Recuperación del viaje activo del pasajero desde servidor (incluso en otro dispositivo o tras limpiar sesión).
+// Recuperación del viaje activo del pasajero desde servidor (con confirmación inmediata de conductor asignado).
 mobility.get(
   "/passenger/rides/active",
   asyncHandler(async (req, res) => {
@@ -615,8 +770,17 @@ mobility.get(
          r.origin_lat, r.origin_lng, r.destination_lat, r.destination_lng,
          r.route_meters, r.route_polyline,
          r.quoted_price_mxn, r.passenger_count, r.created_at, r.accepted_at, r.started_at,
-         r.completed_at, r.driver_arrived_at
+         r.completed_at, r.driver_arrived_at,
+         CASE WHEN r.driver_id IS NOT NULL THEN COALESCE(du.full_name, 'Conductor RUTA') ELSE NULL END AS driver_name,
+         COALESCE(dr.avg_stars, 0)::double precision AS driver_rating_average,
+         COALESCE(dr.rating_count, 0)::int AS driver_rating_count
        FROM rides r
+       LEFT JOIN users du ON du.id = r.driver_id
+       LEFT JOIN LATERAL (
+         SELECT ROUND(AVG(stars)::numeric, 2) AS avg_stars, COUNT(*)::int AS rating_count
+         FROM ride_ratings
+         WHERE r.driver_id IS NOT NULL AND ratee_id = r.driver_id
+       ) dr ON TRUE
        WHERE r.passenger_id = $1 AND (
          r.status IN ('available', 'accepted', 'in_progress') OR
          (r.status = 'completed'
@@ -641,22 +805,38 @@ mobility.get(
     if (req.auth?.role !== "driver") {
       return res.status(403).json({ error: "Acceso exclusivo para conductores" });
     }
-    const authorized = await pool.query(
-      "SELECT 1 FROM driver_applications WHERE user_id=$1 AND status='authorized'",
+    const dossier = await pool.query(
+      "SELECT status, is_online FROM driver_applications WHERE user_id=$1",
       [req.auth!.userId]
     );
-    if (!authorized.rowCount) {
+    if (!dossier.rowCount || dossier.rows[0].status !== "authorized") {
       return res
         .status(403)
         .json({ error: "Tu expediente aún no está autorizado para consultar o recibir viajes." });
     }
-    const result = await pool.query(
-      `SELECT id, origin_label, destination_label, origin_lat, origin_lng, destination_lat, destination_lng,
-         route_meters, route_polyline, quoted_price_mxn, passenger_count, created_at
-       FROM rides WHERE status='available' ORDER BY created_at ASC LIMIT 100`
-    );
     res.setHeader("Cache-Control", "no-store");
-    return res.json({ rides: result.rows });
+    if (!dossier.rows[0].is_online) {
+      return res.json({ rides: [], isOnline: false });
+    }
+    const active = await pool.query(
+      "SELECT id FROM rides WHERE driver_id=$1 AND status IN ('accepted','in_progress') LIMIT 1",
+      [req.auth!.userId]
+    );
+    if (active.rowCount) {
+      return res.json({ rides: [], isOnline: true, hasActiveRide: true });
+    }
+    const result = await pool.query(
+      `SELECT r.id, r.origin_label, r.destination_label, r.origin_lat, r.origin_lng,
+         r.destination_lat, r.destination_lng,
+         r.route_meters, r.route_polyline, r.quoted_price_mxn, r.passenger_count, r.created_at
+       FROM rides r
+       WHERE r.status = 'available'
+         AND r.passenger_id <> $1
+       ORDER BY r.created_at ASC
+       LIMIT 100`,
+      [req.auth!.userId]
+    );
+    return res.json({ rides: result.rows, isOnline: true });
   })
 );
 
@@ -677,8 +857,17 @@ mobility.get(
       `SELECT r.id, r.status, r.origin_label, r.destination_label,
          r.origin_lat, r.origin_lng, r.destination_lat, r.destination_lng,
          r.route_meters, r.route_polyline, r.quoted_price_mxn,
-         r.passenger_count, r.created_at, r.accepted_at, r.started_at, r.driver_arrived_at, r.completed_at
+         r.passenger_count, r.created_at, r.accepted_at, r.started_at, r.driver_arrived_at, r.completed_at,
+         COALESCE(pu.full_name, 'Pasajero RUTA') AS passenger_name,
+         COALESCE(pr.avg_stars, 0)::double precision AS passenger_rating_average,
+         COALESCE(pr.rating_count, 0)::int AS passenger_rating_count
        FROM rides r
+       JOIN users pu ON pu.id = r.passenger_id
+       LEFT JOIN LATERAL (
+         SELECT ROUND(AVG(stars)::numeric, 2) AS avg_stars, COUNT(*)::int AS rating_count
+         FROM ride_ratings
+         WHERE ratee_id = r.passenger_id
+       ) pr ON TRUE
        WHERE r.driver_id=$1 AND (
          r.status IN ('accepted','in_progress') OR
          (r.status='completed' AND NOT EXISTS (
@@ -706,7 +895,11 @@ mobility.post(
     try {
       await client.query("BEGIN");
       const driver = await client.query(
-        "SELECT status FROM driver_applications WHERE user_id=$1 FOR UPDATE",
+        `SELECT a.status, a.is_online, COALESCE(u.full_name, 'Conductor RUTA') AS driver_name
+         FROM driver_applications a
+         JOIN users u ON u.id = a.user_id
+         WHERE a.user_id = $1
+         FOR UPDATE OF a`,
         [req.auth!.userId]
       );
       if (!driver.rowCount || driver.rows[0].status !== "authorized") {
@@ -714,6 +907,12 @@ mobility.post(
         return res
           .status(403)
           .json({ error: "Tu cuenta todavía no está autorizada para recibir viajes." });
+      }
+      if (!driver.rows[0].is_online) {
+        await client.query("ROLLBACK");
+        return res.status(409).json({
+          error: "Tu recepción está en pausa. Activa tu estado disponible en línea para aceptar viajes."
+        });
       }
       const active = await client.query(
         "SELECT id FROM rides WHERE driver_id=$1 AND status IN ('accepted','in_progress') LIMIT 1 FOR UPDATE",
@@ -728,8 +927,10 @@ mobility.post(
       const accepted = await client.query(
         `UPDATE rides
          SET status='accepted', driver_id=$2, accepted_at=NOW(), updated_at=NOW()
-         WHERE id=$1 AND status='available'
-         RETURNING id, status, origin_label, destination_label, origin_lat, origin_lng, destination_lat, destination_lng, route_polyline, route_meters, quoted_price_mxn, passenger_count, accepted_at`,
+         WHERE id=$1 AND status='available' AND passenger_id <> $2
+         RETURNING id, passenger_id, status, origin_label, destination_label,
+           origin_lat, origin_lng, destination_lat, destination_lng,
+           route_polyline, route_meters, quoted_price_mxn, passenger_count, accepted_at`,
         [req.params.id, req.auth!.userId]
       );
       if (!accepted.rowCount) {
@@ -739,19 +940,27 @@ mobility.post(
           .json({ error: "Este viaje ya fue aceptado por otro conductor o ya no está disponible." });
       }
       await client.query("COMMIT");
+      const assignedRide = accepted.rows[0];
+      const driverName = driver.rows[0].driver_name;
       await notifyRidePassengerSafely(
         String(req.params.id),
         "Conductor asignado",
-        "Un conductor aceptó tu solicitud.",
+        `${driverName} aceptó tu viaje. Tarifa congelada: $${assignedRide.quoted_price_mxn} MXN.`,
         "ride_accepted"
       );
-      return res.json({ success: true, ride: accepted.rows[0], priceFrozen: true });
+      const { passenger_id: _pid, ...safeRide } = assignedRide;
+      return res.json({ success: true, ride: safeRide, priceFrozen: true });
     } catch (error: any) {
       await client.query("ROLLBACK").catch(() => undefined);
       if (error?.code === "23505" && error?.constraint === "uq_rides_one_active_per_driver") {
         return res
           .status(409)
           .json({ error: "Ya tienes otro viaje activo. Finalízalo antes de aceptar uno nuevo." });
+      }
+      if (error?.code === "23514") {
+        return res.status(409).json({
+          error: "No cumples los requisitos de disponibilidad o autorización para aceptar este viaje."
+        });
       }
       return res.status(500).json({ error: "No se pudo aceptar el viaje" });
     } finally {
@@ -859,6 +1068,50 @@ mobility.post(
 );
 
 mobility.get(
+  "/rides/history",
+  asyncHandler(async (req, res) => {
+    if (req.auth?.role !== "passenger" && req.auth?.role !== "driver") {
+      return res.status(403).json({ error: "Historial disponible únicamente para pasajeros y conductores." });
+    }
+    const isPassenger = req.auth.role === "passenger";
+    const result = await pool.query(
+      `SELECT r.id, r.status, r.origin_label, r.destination_label,
+         r.origin_lat, r.origin_lng, r.destination_lat, r.destination_lng,
+         r.route_meters, r.quoted_price_mxn, r.tariff_mxn_per_km, r.passenger_count,
+         r.created_at, r.accepted_at, r.driver_arrived_at, r.started_at, r.completed_at,
+         CASE
+           WHEN $2::boolean THEN (CASE WHEN r.driver_id IS NOT NULL THEN COALESCE(du.full_name, 'Conductor RUTA') ELSE NULL END)
+           ELSE COALESCE(pu.full_name, 'Pasajero RUTA')
+         END AS counterpart_name,
+         CASE WHEN my_r.id IS NOT NULL THEN json_build_object(
+           'stars', my_r.stars,
+           'comment', my_r.comment,
+           'created_at', my_r.created_at
+         ) ELSE NULL END AS my_rating,
+         CASE WHEN peer_r.id IS NOT NULL THEN json_build_object(
+           'stars', peer_r.stars,
+           'comment', peer_r.comment,
+           'created_at', peer_r.created_at
+         ) ELSE NULL END AS received_rating,
+         (r.status = 'completed' AND r.driver_id IS NOT NULL AND my_r.id IS NULL) AS can_rate
+       FROM rides r
+       LEFT JOIN users du ON du.id = r.driver_id
+       LEFT JOIN users pu ON pu.id = r.passenger_id
+       LEFT JOIN ride_ratings my_r
+         ON my_r.ride_id = r.id AND my_r.rater_id = $1
+       LEFT JOIN ride_ratings peer_r
+         ON peer_r.ride_id = r.id AND peer_r.ratee_id = $1
+       WHERE (${isPassenger ? "r.passenger_id = $1" : "r.driver_id = $1"})
+       ORDER BY r.created_at DESC
+       LIMIT 50`,
+      [req.auth.userId, isPassenger]
+    );
+    res.setHeader("Cache-Control", "no-store");
+    return res.json({ rides: result.rows });
+  })
+);
+
+mobility.get(
   "/rides/:id",
   requireUuidParams("id"),
   asyncHandler(async (req, res) => {
@@ -866,11 +1119,21 @@ mobility.get(
       return res.status(403).json({ error: "Solo el pasajero puede consultar este viaje." });
     }
     const result = await pool.query(
-      `SELECT id, status, origin_label, destination_label,
-         origin_lat, origin_lng, destination_lat, destination_lng,
-         route_meters, route_polyline,
-         quoted_price_mxn, passenger_count, created_at, accepted_at, started_at, completed_at, driver_arrived_at
-       FROM rides WHERE id=$1 AND passenger_id=$2`,
+      `SELECT r.id, r.status, r.origin_label, r.destination_label,
+         r.origin_lat, r.origin_lng, r.destination_lat, r.destination_lng,
+         r.route_meters, r.route_polyline,
+         r.quoted_price_mxn, r.passenger_count, r.created_at, r.accepted_at, r.started_at, r.completed_at, r.driver_arrived_at,
+         CASE WHEN r.driver_id IS NOT NULL THEN COALESCE(du.full_name, 'Conductor RUTA') ELSE NULL END AS driver_name,
+         COALESCE(dr.avg_stars, 0)::double precision AS driver_rating_average,
+         COALESCE(dr.rating_count, 0)::int AS driver_rating_count
+       FROM rides r
+       LEFT JOIN users du ON du.id = r.driver_id
+       LEFT JOIN LATERAL (
+         SELECT ROUND(AVG(stars)::numeric, 2) AS avg_stars, COUNT(*)::int AS rating_count
+         FROM ride_ratings
+         WHERE r.driver_id IS NOT NULL AND ratee_id = r.driver_id
+       ) dr ON TRUE
+       WHERE r.id=$1 AND r.passenger_id=$2`,
       [req.params.id, req.auth!.userId]
     );
     if (!result.rowCount) return res.status(404).json({ error: "Viaje no encontrado." });
@@ -902,10 +1165,12 @@ mobility.post(
         error: "El viaje ya fue aceptado o no te pertenece. Contacta al conductor/soporte."
       });
     }
-    await notifyDrivers("Viaje cancelado", "Un pasajero canceló un servicio disponible.", {
-      rideId: String(req.params.id),
-      event: "ride_cancelled"
-    });
+    await notifyAvailableAuthorizedDrivers(
+      String(req.params.id),
+      "Viaje cancelado",
+      "Un pasajero canceló un servicio disponible.",
+      "ride_cancelled"
+    );
     return res.json(result.rows[0]);
   })
 );
@@ -1009,6 +1274,11 @@ mobility.get(
     if (ride.rows[0].status === "cancelled") {
       return res.status(409).json({ error: "El chat de este viaje está cerrado." });
     }
+    if (!ride.rows[0].driver_id || ride.rows[0].status === "available") {
+      return res.status(409).json({
+        error: "El chat privado se habilita cuando un conductor acepta el viaje."
+      });
+    }
     const messages = await pool.query(
       `SELECT id, sender_id, (sender_id=$2) AS is_mine, body, created_at
        FROM ride_messages WHERE ride_id=$1 ORDER BY created_at DESC, id DESC LIMIT 100`,
@@ -1053,14 +1323,13 @@ mobility.post(
       req.auth!.userId === ride.rows[0].passenger_id
         ? ride.rows[0].driver_id
         : ride.rows[0].passenger_id;
-    try {
-      await notifyUser(recipient, "Nuevo mensaje de tu viaje", "Tienes un mensaje nuevo en RUTA.", {
-        rideId: String(req.params.id),
-        event: "ride_message"
-      });
-    } catch (error) {
-      console.error("RUTA chat push failed", error);
-    }
+    await recordAndPushRideNotifications(
+      String(req.params.id),
+      [String(recipient)],
+      "ride_message",
+      "Nuevo mensaje de tu viaje",
+      "Tienes un mensaje nuevo en tu chat privado de RUTA."
+    );
     return res.status(201).json(saved.rows[0]);
   })
 );
@@ -1069,10 +1338,10 @@ mobility.post(
   "/rides/:id/location",
   requireUuidParams("id"),
   asyncHandler(async (req, res) => {
-    if (req.auth?.role !== "driver") {
+    if (req.auth?.role !== "driver" && req.auth?.role !== "passenger") {
       return res
         .status(403)
-        .json({ error: "Solo el conductor asignado puede compartir la ubicación de la unidad." });
+        .json({ error: "Solo el pasajero o el conductor asignado pueden compartir ubicación en el viaje." });
     }
     const coords = mexicoPointSchema.safeParse(req.body);
     if (!coords.success) return res.status(400).json({ error: "Coordenadas inválidas" });
@@ -1081,7 +1350,10 @@ mobility.post(
       await client.query("BEGIN");
       const ride = await client.query(
         `SELECT id FROM rides
-         WHERE id=$1 AND driver_id=$2 AND status IN ('accepted','in_progress') FOR UPDATE`,
+         WHERE id = $1
+           AND (driver_id = $2 OR passenger_id = $2)
+           AND status IN ('accepted', 'in_progress')
+         FOR UPDATE`,
         [req.params.id, req.auth.userId]
       );
       if (!ride.rowCount) {
@@ -1119,29 +1391,45 @@ mobility.get(
   "/rides/:id/location",
   requireUuidParams("id"),
   asyncHandler(async (req, res) => {
-    if (req.auth?.role !== "passenger") {
+    if (req.auth?.role !== "passenger" && req.auth?.role !== "driver") {
       return res
         .status(403)
-        .json({ error: "La ubicación de la unidad solo está disponible para el pasajero del viaje." });
+        .json({ error: "La ubicación en vivo solo está disponible para los participantes del viaje." });
     }
     const result = await pool.query(
-      `SELECT l.user_id, l.latitude, l.longitude, l.recorded_at
+      `SELECT r.passenger_id, r.driver_id,
+         dl.user_id AS d_uid, dl.latitude AS d_lat, dl.longitude AS d_lng, dl.recorded_at AS d_at,
+         pl.user_id AS p_uid, pl.latitude AS p_lat, pl.longitude AS p_lng, pl.recorded_at AS p_at
        FROM rides r
        LEFT JOIN LATERAL (
          SELECT user_id, latitude, longitude, recorded_at FROM ride_location_updates
-         WHERE ride_id=r.id AND user_id=r.driver_id AND recorded_at > NOW() - INTERVAL '15 seconds'
+         WHERE ride_id = r.id AND user_id = r.driver_id AND recorded_at > NOW() - INTERVAL '15 seconds'
          ORDER BY recorded_at DESC LIMIT 1
-       ) l ON TRUE
-       WHERE r.id=$1 AND r.passenger_id=$2 AND r.status IN ('accepted','in_progress')`,
+       ) dl ON TRUE
+       LEFT JOIN LATERAL (
+         SELECT user_id, latitude, longitude, recorded_at FROM ride_location_updates
+         WHERE ride_id = r.id AND user_id = r.passenger_id AND recorded_at > NOW() - INTERVAL '15 seconds'
+         ORDER BY recorded_at DESC LIMIT 1
+       ) pl ON TRUE
+       WHERE r.id = $1
+         AND (r.passenger_id = $2 OR r.driver_id = $2)
+         AND r.status IN ('accepted', 'in_progress')`,
       [req.params.id, req.auth.userId]
     );
     if (!result.rowCount) return res.status(404).json({ error: "Viaje activo no encontrado" });
     const row = result.rows[0];
+    const driverLocation = row.d_uid
+      ? { latitude: row.d_lat, longitude: row.d_lng, recorded_at: row.d_at }
+      : null;
+    const passengerLocation = row.p_uid
+      ? { latitude: row.p_lat, longitude: row.p_lng, recorded_at: row.p_at }
+      : null;
+    const isPassenger = req.auth.userId === row.passenger_id;
     res.setHeader("Cache-Control", "no-store");
     return res.json({
-      location: row.user_id
-        ? { latitude: row.latitude, longitude: row.longitude, recorded_at: row.recorded_at }
-        : null
+      location: isPassenger ? driverLocation : passengerLocation,
+      driverLocation,
+      passengerLocation
     });
   })
 );

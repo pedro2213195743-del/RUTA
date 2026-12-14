@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { api, getAccessToken } from "./api";
-import type { AuthenticatedUser, DocumentItem, DriverStatus } from "./api";
+import type { AuthenticatedUser, DocumentItem, DriverStatus, RideHistoryEntry } from "./api";
 import { IneUploadSlot, LiveCameraModal } from "./CameraBox";
 import { buildGoogleMapsNavigationUrl, buildWazeNavigationUrl } from "./utils";
 
@@ -10,10 +10,17 @@ interface Props {
   user: AuthenticatedUser;
   driverGps: { lat: number; lng: number } | null;
   onActivePolylineChange: (encoded: string) => void;
+  onPeerLocationChange: (pt: { lat: number; lng: number } | null) => void;
   onToast: (icon: string, title: string, body: string) => void;
 }
 
-export function ProDriverView({ user, driverGps, onActivePolylineChange, onToast }: Props) {
+export function ProDriverView({
+  user,
+  driverGps,
+  onActivePolylineChange,
+  onPeerLocationChange,
+  onToast
+}: Props) {
   const [applicationId, setApplicationId] = useState<string>(user.driverApplication?.id || "");
   const [driverStatus, setDriverStatus] = useState<DriverStatus>(
     user.driverApplication?.status || "documentation_incomplete"
@@ -27,6 +34,10 @@ export function ProDriverView({ user, driverGps, onActivePolylineChange, onToast
   const [cameraSide, setCameraSide] = useState<"front" | "back" | null>(null);
 
   const [online, setOnline] = useState(true);
+  const [togglingOnline, setTogglingOnline] = useState(false);
+  const [showHistory, setShowHistory] = useState(false);
+  const [historyRides, setHistoryRides] = useState<RideHistoryEntry[]>([]);
+  const [loadingHistory, setLoadingHistory] = useState(false);
   const [navPref, setNavPref] = useState<NavApp>("waze");
   const [availableRides, setAvailableRides] = useState<any[]>([]);
   const [activeRide, setActiveRide] = useState<any | null>(null);
@@ -58,6 +69,7 @@ export function ProDriverView({ user, driverGps, onActivePolylineChange, onToast
           return {
             id: created.applicationId,
             status: created.status,
+            is_online: false,
             rejection_reason: null,
             documents: []
           };
@@ -66,6 +78,7 @@ export function ProDriverView({ user, driverGps, onActivePolylineChange, onToast
       });
       setApplicationId(mine.id);
       setDriverStatus(mine.status);
+      setOnline(Boolean(mine.is_online ?? mine.status === "authorized"));
       setRejectionReason(mine.rejection_reason ?? null);
       setDocuments(mine.documents || []);
     } catch (err: any) {
@@ -115,9 +128,26 @@ export function ProDriverView({ user, driverGps, onActivePolylineChange, onToast
           onActivePolylineChange("");
         }
 
+        if (mine.ride && ["accepted", "in_progress"].includes(mine.ride.status)) {
+          const peerLoc = await api.getRideLocation(mine.ride.id).catch(() => null);
+          if (!cancelled && peerLoc?.location) {
+            onPeerLocationChange({
+              lat: peerLoc.location.latitude,
+              lng: peerLoc.location.longitude
+            });
+          } else if (!cancelled) {
+            onPeerLocationChange(null);
+          }
+        } else if (!cancelled) {
+          onPeerLocationChange(null);
+        }
+
         if (!mine.ride && online) {
           const avail = await api.availableRides();
-          if (!cancelled) setAvailableRides(avail.rides || []);
+          if (!cancelled) {
+            if (typeof avail.isOnline === "boolean") setOnline(avail.isOnline);
+            setAvailableRides(avail.rides || []);
+          }
         } else if (!online) {
           setAvailableRides([]);
         }
@@ -298,6 +328,41 @@ export function ProDriverView({ user, driverGps, onActivePolylineChange, onToast
     }
   };
 
+  const refreshHistory = async () => {
+    setLoadingHistory(true);
+    try {
+      const res = await api.getRideHistory();
+      setHistoryRides(res.rides || []);
+    } catch {
+      // Ignore
+    } finally {
+      setLoadingHistory(false);
+    }
+  };
+
+  const handleToggleOnline = async () => {
+    if (togglingOnline) return;
+    const nextState = !online;
+    setTogglingOnline(true);
+    setErrMsg("");
+    try {
+      const res = await api.setDriverAvailability(nextState);
+      setOnline(res.isOnline);
+      if (!res.isOnline) {
+        setAvailableRides([]);
+        onToast("⏸️", "Recepción pausada", "No recibirás nuevas solicitudes hasta reactivarla.");
+      } else {
+        const avail = await api.availableRides().catch(() => ({ rides: [] }));
+        setAvailableRides(avail.rides || []);
+        onToast("🟢", "Disponible en línea", "Recibiendo solicitudes y notificaciones en tiempo real.");
+      }
+    } catch (err: any) {
+      setErrMsg(err?.message || "No se pudo actualizar tu disponibilidad en el servidor.");
+    } finally {
+      setTogglingOnline(false);
+    }
+  };
+
   const handleSubmitPassengerRating = async () => {
     if (!completedRideForRating?.id) return;
     setSubmittingRating(true);
@@ -305,6 +370,7 @@ export function ProDriverView({ user, driverGps, onActivePolylineChange, onToast
       await api.submitRideRating(completedRideForRating.id, stars, ratingComment.trim());
       setCompletedRideForRating(null);
       setRatingComment("");
+      if (showHistory) void refreshHistory();
       onToast("⭐", "Evaluación guardada", "Listo para recibir nuevos viajes.");
     } catch (err: any) {
       setErrMsg(err?.message || "No se pudo guardar la calificación.");
@@ -406,7 +472,8 @@ export function ProDriverView({ user, driverGps, onActivePolylineChange, onToast
         </div>
         <button
           type="button"
-          onClick={() => setOnline((v) => !v)}
+          disabled={togglingOnline}
+          onClick={() => void handleToggleOnline()}
           style={{
             padding: "9px 13px",
             borderRadius: 11,
@@ -515,6 +582,17 @@ export function ProDriverView({ user, driverGps, onActivePolylineChange, onToast
           </div>
 
           <div style={{ fontSize: 13, color: "#334155", display: "grid", gap: 4 }}>
+            {activeRide.passenger_name && (
+              <div>
+                <b>Pasajero:</b> {activeRide.passenger_name}
+                {Number(activeRide.passenger_rating_count || 0) > 0 && (
+                  <span style={{ color: "#64748b", marginLeft: 6 }}>
+                    ({Number(activeRide.passenger_rating_average).toFixed(1)} ★ ·{" "}
+                    {activeRide.passenger_rating_count})
+                  </span>
+                )}
+              </div>
+            )}
             <div>
               <b>Origen:</b> {activeRide.origin_label}
               {typeof activeRide.origin_lat === "number" && typeof activeRide.origin_lng === "number" && (
@@ -742,6 +820,71 @@ export function ProDriverView({ user, driverGps, onActivePolylineChange, onToast
           ))}
         </div>
       )}
+
+      <div style={{ borderTop: "1px solid #e2e8f0", paddingTop: 10, display: "grid", gap: 8 }}>
+        <button
+          type="button"
+          className="ghostBtn"
+          onClick={() => {
+            const next = !showHistory;
+            setShowHistory(next);
+            if (next) void refreshHistory();
+          }}
+        >
+          {showHistory ? "Ocultar historial y calificaciones" : "Ver historial de servicios y calificaciones"}
+        </button>
+
+        {showHistory && (
+          <div style={{ display: "grid", gap: 8, maxHeight: 240, overflowY: "auto" }}>
+            {loadingHistory ? (
+              <div style={{ fontSize: 12.5, color: "#64748b" }}>Cargando historial…</div>
+            ) : historyRides.length === 0 ? (
+              <div style={{ fontSize: 12.5, color: "#64748b" }}>
+                Aún no tienes servicios registrados en tu historial.
+              </div>
+            ) : (
+              historyRides.map((h) => (
+                <div
+                  key={h.id}
+                  style={{
+                    background: "#f8fafc",
+                    border: "1px solid #cbd5e1",
+                    borderRadius: 12,
+                    padding: "9px 11px",
+                    fontSize: 12,
+                    display: "grid",
+                    gap: 4
+                  }}
+                >
+                  <div style={{ display: "flex", justifyContent: "space-between", fontWeight: 800 }}>
+                    <span>{h.status.toUpperCase()}</span>
+                    <span>${Number(h.quoted_price_mxn).toFixed(2)} MXN</span>
+                  </div>
+                  <div>
+                    <b>{h.origin_label}</b> → <b>{h.destination_label}</b>
+                  </div>
+                  <div style={{ color: "#475569" }}>
+                    Pasajero: {h.counterpart_name || "Pasajero"} · {(h.route_meters / 1000).toFixed(2)} km
+                  </div>
+                  <div style={{ color: "#334155" }}>
+                    Tu evaluación: {h.my_rating ? `${h.my_rating.stars} ★` : "Pendiente"} · Recibida:{" "}
+                    {h.received_rating ? `${h.received_rating.stars} ★` : "Sin calificar"}
+                  </div>
+                  {h.can_rate && (
+                    <button
+                      type="button"
+                      className="ghostBtn"
+                      onClick={() => setCompletedRideForRating(h)}
+                    >
+                      Calificar pasajero
+                    </button>
+                  )}
+                </div>
+              ))
+            )}
+          </div>
+        )}
+      </div>
 
       {errMsg && <div className="statusBanner error">{errMsg}</div>}
     </div>

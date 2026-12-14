@@ -135,10 +135,10 @@ test("Frontend utils: decodificación de polilínea, proyección SVG, duraciones
   assert.equal(sanitizeCsvCell(150.25), `"150.25"`);
 });
 
-test("Integridad estructural de migraciones SQL (000 a 018) y configuración CI/Netlify", () => {
+test("Integridad estructural de migraciones SQL (000 a 019) y configuración CI/Netlify", () => {
   const migrationsDir = path.join(rootDir, "migrations");
   const files = fs.readdirSync(migrationsDir).filter((f) => f.endsWith(".sql")).sort();
-  assert.equal(files.length, 19, "Deben existir exactamente las migraciones 000 a 018");
+  assert.equal(files.length, 20, "Deben existir exactamente las migraciones 000 a 019");
   files.forEach((file, idx) => {
     const prefix = String(idx).padStart(3, "0");
     assert.ok(file.startsWith(`${prefix}_`), `Orden numérico esperado ${prefix}_ en ${file}`);
@@ -409,4 +409,21 @@ test("Fase 5 — Reglas Comerciales Obligatorias: constantes inmutables (30 cond
   assert.equal(priceForMeters(1401), 21.02);
   // 42,875 m (viaje intermunicipal Ocoyucan -> Tlaxcala) => 42875 * 0.015 = $643.125 => $643.13 MXN
   assert.equal(priceForMeters(42875), 643.13);
+});
+
+test("Fase 6 — Sistema de Viajes: disponibilidad en línea en BD, notificaciones persistentes, asignación atómica e historial", () => {
+  const mig019 = fs.readFileSync(
+    path.join(rootDir, "migrations", "019_ride_system_availability_notifications_history.sql"),
+    "utf8"
+  );
+  const mobilityTs = fs.readFileSync(path.join(rootDir, "src", "routes", "mobility.ts"), "utf8");
+
+  assert.match(mig019, /ADD COLUMN IF NOT EXISTS is_online BOOLEAN NOT NULL DEFAULT TRUE/);
+  assert.match(mig019, /CREATE TABLE IF NOT EXISTS ride_notification_events/);
+  assert.match(mig019, /trg_ruta_accept_requires_authorized_online_driver/);
+
+  assert.match(mobilityTs, /"\/driver\/availability"/);
+  assert.match(mobilityTs, /"\/notifications\/inbox"/);
+  assert.match(mobilityTs, /"\/rides\/history"/);
+  assert.match(mobilityTs, /notifyAvailableAuthorizedDrivers/);
 });

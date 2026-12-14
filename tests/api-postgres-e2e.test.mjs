@@ -207,7 +207,7 @@ function formatIsoDateInTimeZone(date, timeZone) {
   return `${year}-${month}-${day}`;
 }
 
-test("Flujo integral HTTP + PostgreSQL + Google Places (New) & Routes API (Fases 2, 3, 4 y 5)", async (t) => {
+test("Flujo integral HTTP + PostgreSQL + Google Places (New) & Routes API (Fases 2, 3, 4, 5 y 6)", async (t) => {
   const app = createApp();
   const server = await new Promise((resolve) => {
     const s = app.listen(0, "127.0.0.1", () => resolve(s));
@@ -614,4 +614,319 @@ test("Flujo integral HTTP + PostgreSQL + Google Places (New) & Routes API (Fases
     )
   ).rows[0].total;
   assert.equal(driversAfterReject, 29);
+
+  // 11. Fase 6: Flujo completo del Sistema de Viajes + Prueba Real de Concurrencia (2 conductores simultáneos)
+  const fase6PassengerToken = passSignupOk.data.accessToken;
+
+  // Seleccionar 2 conductores adicionales de la base: uno disponible en línea (Rival) y otro en pausa (Offline)
+  const extraDrivers = await pool.query(
+    `SELECT a.user_id, u.full_name
+     FROM driver_applications a
+     JOIN users u ON u.id = a.user_id
+     JOIN auth_phone_identities p ON p.user_id = a.user_id AND p.role = 'driver' AND p.is_active = TRUE
+     WHERE a.status = 'authorized' AND a.user_id <> $1
+     ORDER BY u.full_name ASC`,
+    [driverUser]
+  );
+  assert.ok(extraDrivers.rowCount >= 2);
+  const rivalDriverId = extraDrivers.rows[0].user_id;
+  const rivalDriverName = extraDrivers.rows[0].full_name;
+  const offlineDriverId = extraDrivers.rows[1].user_id;
+
+  // Poner en pausa (is_online = FALSE) a todos los demás conductores excepto driverUser y rivalDriverId
+  await pool.query(
+    "UPDATE driver_applications SET is_online = FALSE WHERE status = 'authorized' AND user_id NOT IN ($1, $2)",
+    [driverUser, rivalDriverId]
+  );
+
+  const rivalDriverToken = await issueAccessToken(rivalDriverId, "driver");
+  const offlineDriverToken = await issueAccessToken(offlineDriverId, "driver");
+
+  // Verificar endpoint POST /api/driver/availability en vivo
+  assert.equal(
+    (await apiCall("/api/driver/availability", driverToken, "POST", { isOnline: true })).data.isOnline,
+    true
+  );
+  assert.equal(
+    (await apiCall("/api/driver/availability", rivalDriverToken, "POST", { isOnline: true })).data.isOnline,
+    true
+  );
+  assert.equal(
+    (await apiCall("/api/driver/availability", offlineDriverToken, "POST", { isOnline: false })).data.isOnline,
+    false
+  );
+
+  // 11a. Pasajero cotiza ruta real en San Bernabé Temoxtitla e indica 4 pasajeros
+  const f6QuoteRes = await apiCall("/api/routes/quote", fase6PassengerToken, "POST", {
+    origin: { latitude: 18.9692, longitude: -98.2481 },
+    destination: { latitude: 18.9985, longitude: -98.2154 },
+    originLabel: "San Bernabé Temoxtitla, Ocoyucan, Puebla",
+    destinationLabel: "Terminal Margaritas, Puebla"
+  });
+  assert.equal(f6QuoteRes.status, 200);
+  const f6SelectedQuote = f6QuoteRes.data.routes[0];
+  assert.ok(f6SelectedQuote.quoteId);
+
+  const f6CreateRide = await apiCall("/api/rides", fase6PassengerToken, "POST", {
+    quoteId: f6SelectedQuote.quoteId,
+    passengerCount: 4
+  });
+  assert.equal(f6CreateRide.status, 201);
+  const f6RideId = f6CreateRide.data.id;
+  assert.equal(f6CreateRide.data.passenger_count, 4);
+  assert.equal(
+    f6CreateRide.data.notifiedDrivers,
+    2,
+    "Exactamente los 2 conductores disponibles y autorizados deben recibir la notificación"
+  );
+
+  // 11b. Verificar difusión y notificaciones: disponibles reciben viaje y notificación; conductor en pausa recibe 0
+  const d1AvailBefore = await apiCall("/api/driver/rides/available", driverToken);
+  const d2AvailBefore = await apiCall("/api/driver/rides/available", rivalDriverToken);
+  const d3AvailBefore = await apiCall("/api/driver/rides/available", offlineDriverToken);
+  assert.equal(d1AvailBefore.data.rides.some((r) => r.id === f6RideId), true);
+  assert.equal(d2AvailBefore.data.rides.some((r) => r.id === f6RideId), true);
+  assert.equal(d3AvailBefore.data.isOnline, false);
+  assert.equal(d3AvailBefore.data.rides.length, 0);
+
+  const d1Inbox = await apiCall("/api/notifications/inbox", driverToken);
+  const d2Inbox = await apiCall("/api/notifications/inbox", rivalDriverToken);
+  const d3Inbox = await apiCall("/api/notifications/inbox", offlineDriverToken);
+  assert.equal(
+    d1Inbox.data.notifications.some((n) => n.ride_id === f6RideId && n.event_type === "ride_available"),
+    true
+  );
+  assert.equal(
+    d2Inbox.data.notifications.some((n) => n.ride_id === f6RideId && n.event_type === "ride_available"),
+    true
+  );
+  assert.equal(
+    d3Inbox.data.notifications.some((n) => n.ride_id === f6RideId),
+    false,
+    "Conductor fuera de línea no debe recibir notificación de nueva solicitud"
+  );
+
+  // Conductor fuera de línea tampoco puede forzar aceptación directa por API
+  const offlineAcceptAttempt = await apiCall(
+    `/api/driver/rides/${f6RideId}/accept`,
+    offlineDriverToken,
+    "POST",
+    {}
+  );
+  assert.equal(offlineAcceptAttempt.status, 409);
+
+  // El chat privado permanece cerrado mientras ningún conductor haya aceptado todavía
+  assert.equal(
+    (await apiCall(`/api/rides/${f6RideId}/messages`, fase6PassengerToken)).status,
+    409
+  );
+
+  // 11c. PRUEBA OBLIGATORIA DE CONCURRENCIA: 2 conductores autorizados y en línea intentan aceptar el MISMO viaje simultáneamente
+  const [acceptAttempt1, acceptAttempt2] = await Promise.all([
+    apiCall(`/api/driver/rides/${f6RideId}/accept`, driverToken, "POST", {}),
+    apiCall(`/api/driver/rides/${f6RideId}/accept`, rivalDriverToken, "POST", {})
+  ]);
+
+  const raceOutcomes = [
+    {
+      userId: driverUser,
+      name: "Conductor E2E",
+      token: driverToken,
+      res: acceptAttempt1
+    },
+    {
+      userId: rivalDriverId,
+      name: rivalDriverName,
+      token: rivalDriverToken,
+      res: acceptAttempt2
+    }
+  ];
+
+  const winners = raceOutcomes.filter((o) => o.res.status === 200);
+  const losers = raceOutcomes.filter((o) => o.res.status === 409);
+  assert.equal(
+    winners.length,
+    1,
+    `Solamente 1 conductor debe conseguir la asignación atómica, pero ganaron ${winners.length}`
+  );
+  assert.equal(
+    losers.length,
+    1,
+    `El segundo conductor concurrente debe recibir 409 Conflict, pero se obtuvieron ${losers.length}`
+  );
+
+  const winningDriver = winners[0];
+  const losingDriver = losers[0];
+  assert.equal(winningDriver.res.data.priceFrozen, true);
+
+  // 11d. El viaje desaparece INMEDIATAMENTE de la lista del otro conductor
+  const loserAvailAfter = await apiCall("/api/driver/rides/available", losingDriver.token);
+  assert.equal(
+    loserAvailAfter.data.rides.some((r) => r.id === f6RideId),
+    false,
+    "El viaje asignado debe desaparecer inmediatamente de la lista de los demás conductores"
+  );
+
+  // 11e. El pasajero recibe confirmación inmediata con conductor asignado y notificación ride_accepted
+  const passActiveAfterAccept = await apiCall("/api/passenger/rides/active", fase6PassengerToken);
+  assert.equal(passActiveAfterAccept.status, 200);
+  assert.equal(passActiveAfterAccept.data.ride.id, f6RideId);
+  assert.equal(passActiveAfterAccept.data.ride.status, "accepted");
+  assert.equal(passActiveAfterAccept.data.ride.driver_name, winningDriver.name);
+  assert.equal(passActiveAfterAccept.data.ride.quoted_price_mxn, "111.53");
+
+  const passInboxAfterAccept = await apiCall("/api/notifications/inbox", fase6PassengerToken);
+  assert.equal(
+    passInboxAfterAccept.data.notifications.some(
+      (n) => n.ride_id === f6RideId && n.event_type === "ride_accepted"
+    ),
+    true
+  );
+
+  // 11f. Chat privado habilitado exclusivamente entre pasajero y conductor asignado
+  const passMsgRes = await apiCall(`/api/rides/${f6RideId}/messages`, fase6PassengerToken, "POST", {
+    body: "Estoy en la esquina de la iglesia de San Bernabé."
+  });
+  assert.equal(passMsgRes.status, 201);
+
+  const driverMsgRes = await apiCall(
+    `/api/rides/${f6RideId}/messages`,
+    winningDriver.token,
+    "POST",
+    { body: "Enterado, llego en 2 minutos." }
+  );
+  assert.equal(driverMsgRes.status, 201);
+
+  const chatTranscript = await apiCall(`/api/rides/${f6RideId}/messages`, fase6PassengerToken);
+  assert.equal(chatTranscript.status, 200);
+  assert.equal(chatTranscript.data.messages.length, 2);
+
+  // El conductor que perdió la carrera NO puede leer ni escribir en el chat privado de ese viaje
+  assert.equal((await apiCall(`/api/rides/${f6RideId}/messages`, losingDriver.token)).status, 404);
+  assert.equal(
+    (
+      await apiCall(`/api/rides/${f6RideId}/messages`, losingDriver.token, "POST", {
+        body: "Intruso intentando escribir"
+      })
+    ).status,
+    404
+  );
+
+  // 11g. Compartir ubicación en vivo durante el viaje (unidad <-> pasajero + enlace temporal público sin PII)
+  assert.equal(
+    (
+      await apiCall(`/api/rides/${f6RideId}/location`, winningDriver.token, "POST", {
+        latitude: 18.9701,
+        longitude: -98.2475
+      })
+    ).status,
+    201
+  );
+  assert.equal(
+    (
+      await apiCall(`/api/rides/${f6RideId}/location`, fase6PassengerToken, "POST", {
+        latitude: 18.9692,
+        longitude: -98.2481
+      })
+    ).status,
+    201
+  );
+
+  const passSeesDriverLoc = await apiCall(`/api/rides/${f6RideId}/location`, fase6PassengerToken);
+  assert.equal(passSeesDriverLoc.status, 200);
+  assert.equal(passSeesDriverLoc.data.location.latitude, 18.9701);
+
+  const driverSeesPassLoc = await apiCall(`/api/rides/${f6RideId}/location`, winningDriver.token);
+  assert.equal(driverSeesPassLoc.status, 200);
+  assert.equal(driverSeesPassLoc.data.location.latitude, 18.9692);
+
+  // Conductor externo bloqueado con 404 al consultar o publicar ubicación
+  assert.equal((await apiCall(`/api/rides/${f6RideId}/location`, losingDriver.token)).status, 404);
+  assert.equal(
+    (
+      await apiCall(`/api/rides/${f6RideId}/location`, losingDriver.token, "POST", {
+        latitude: 18.97,
+        longitude: -98.25
+      })
+    ).status,
+    404
+  );
+
+  const publicShareCreated = await apiCall(
+    `/api/rides/${f6RideId}/share`,
+    fase6PassengerToken,
+    "POST",
+    {}
+  );
+  assert.equal(publicShareCreated.status, 201);
+  const sharePath = new URL(publicShareCreated.data.url).pathname;
+  const shareHtmlRes = await fetch(`${baseUrl}${sharePath}`);
+  assert.equal(shareHtmlRes.status, 200);
+  const shareHtml = await shareHtmlRes.text();
+  assert.match(shareHtml, /Seguimiento compartido/);
+  assert.equal(shareHtml.includes(passPhoneNew), false);
+
+  // 11h. Finalización del servicio, registro en historial y calificaciones recíprocas
+  assert.equal(
+    (await apiCall(`/api/driver/rides/${f6RideId}/arrived`, winningDriver.token, "POST", {})).status,
+    200
+  );
+  assert.equal(
+    (await apiCall(`/api/driver/rides/${f6RideId}/start`, winningDriver.token, "POST", {})).status,
+    200
+  );
+  assert.equal(
+    (await apiCall(`/api/driver/rides/${f6RideId}/complete`, winningDriver.token, "POST", {})).status,
+    200
+  );
+
+  // Calificación recíproca: pasajero -> conductor y conductor -> pasajero
+  const passRatesDriver = await apiCall(
+    `/api/rides/${f6RideId}/ratings`,
+    fase6PassengerToken,
+    "POST",
+    { stars: 5, comment: "Conductor muy atento en San Bernabé" }
+  );
+  assert.equal(passRatesDriver.status, 201);
+
+  const driverRatesPass = await apiCall(
+    `/api/rides/${f6RideId}/ratings`,
+    winningDriver.token,
+    "POST",
+    { stars: 5, comment: "Pasajeros puntuales y respetuosos" }
+  );
+  assert.equal(driverRatesPass.status, 201);
+
+  // Bloquear doble calificación
+  assert.equal(
+    (
+      await apiCall(`/api/rides/${f6RideId}/ratings`, fase6PassengerToken, "POST", {
+        stars: 4,
+        comment: "Duplicada"
+      })
+    ).status,
+    409
+  );
+
+  // Verificar historial registrado para ambos participantes con calificaciones recíprocas
+  const passHistory = await apiCall("/api/rides/history", fase6PassengerToken);
+  assert.equal(passHistory.status, 200);
+  const passHistItem = passHistory.data.rides.find((r) => r.id === f6RideId);
+  assert.ok(passHistItem);
+  assert.equal(passHistItem.status, "completed");
+  assert.equal(passHistItem.quoted_price_mxn, "111.53");
+  assert.equal(passHistItem.counterpart_name, winningDriver.name);
+  assert.equal(passHistItem.my_rating.stars, 5);
+  assert.equal(passHistItem.received_rating.stars, 5);
+  assert.equal(passHistItem.can_rate, false);
+
+  const driverHistory = await apiCall("/api/rides/history", winningDriver.token);
+  assert.equal(driverHistory.status, 200);
+  const driverHistItem = driverHistory.data.rides.find((r) => r.id === f6RideId);
+  assert.ok(driverHistItem);
+  assert.equal(driverHistItem.status, "completed");
+  assert.equal(driverHistItem.counterpart_name, "Pasajero Nuevo Con Cupo Lleno");
+  assert.equal(driverHistItem.my_rating.stars, 5);
+  assert.equal(driverHistItem.received_rating.stars, 5);
+  assert.equal(driverHistItem.can_rate, false);
 });
