@@ -1,5 +1,10 @@
 export const APP_VERSION = "35.0.0";
 
+// Reglas comerciales obligatorias e inmutables de RUTA (Fase 5)
+export const MAX_REGISTERED_DRIVERS = 30;
+export const MAX_PASSENGERS_PER_VEHICLE = 5;
+export const TARIFF_MXN_PER_KM = 15;
+
 export const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 // Punto inicial de operación: San Bernabé Temoxtitla, Ocoyucan, Puebla
@@ -50,14 +55,17 @@ export function separationMetersBetweenPoints(
 }
 
 /**
- * Tarifa oficial RUTA: $15.00 MXN por kilómetro sobre metros reales de Google Routes.
- * Se calcula en centavos enteros (1.5 centavos por metro) para evitar deriva binaria IEEE-754.
+ * Tarifa oficial única RUTA: $15.00 MXN por kilómetro dentro y fuera del municipio,
+ * calculada sobre metros reales por carretera sin redondear kilómetros hacia arriba.
+ * Se calcula en milésimas enteras (metros * 15) para coincidir exactamente con ROUND(metros * 0.015, 2) en PostgreSQL.
  */
 export function priceForMeters(meters: number): number {
   if (!Number.isInteger(meters) || meters <= 0) {
     throw new RangeError("La distancia en metros debe ser un entero positivo");
   }
-  return Math.round(meters * 1.5) / 100;
+  const thousandths = meters * TARIFF_MXN_PER_KM;
+  const centsHalfUp = Math.floor((thousandths + 5) / 10);
+  return centsHalfUp / 100;
 }
 
 /**

@@ -4,7 +4,9 @@ import { z } from "zod";
 import { pool } from "../db.js";
 import { env } from "../config.js";
 import {
+  MAX_PASSENGERS_PER_VEHICLE,
   SAN_BERNABE_TEMOXTITLA_CENTER,
+  TARIFF_MXN_PER_KM,
   isValidMexicoCoordinate,
   priceForMeters,
   separationMetersBetweenPoints
@@ -450,12 +452,12 @@ mobility.post(
           durationSeconds: parseDurationSeconds(r.duration),
           encodedPolyline: r.polyline.encodedPolyline,
           priceMxn: quotedPrice,
-          tariffMxnPerKm: 15
+          tariffMxnPerKm: TARIFF_MXN_PER_KM
         });
       }
       return res.json({
         routes,
-        tariffMxnPerKm: 15,
+        tariffMxnPerKm: TARIFF_MXN_PER_KM,
         pricingRule: "round(metros * 0.015, 2)",
         priceFrozenAfterAcceptance: true
       });
@@ -515,7 +517,7 @@ async function notifyDrivers(title: string, body: string, data: Record<string, s
 
 const rideSchema = z.object({
   quoteId: z.string().uuid(),
-  passengerCount: z.number().int().min(1).max(5)
+  passengerCount: z.number().int().min(1).max(MAX_PASSENGERS_PER_VEHICLE)
 });
 
 mobility.post(

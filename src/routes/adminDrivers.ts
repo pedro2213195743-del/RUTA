@@ -3,7 +3,7 @@ import multer from "multer";
 import { randomUUID } from "node:crypto";
 import { pool } from "../db.js";
 import { env } from "../config.js";
-import { APP_VERSION, computeApplicationDocStatus, detectImageType } from "../domain.js";
+import { APP_VERSION, MAX_REGISTERED_DRIVERS, computeApplicationDocStatus, detectImageType } from "../domain.js";
 import { asyncHandler, requireUuidParams } from "../http.js";
 import { getOperationalMetrics, logger } from "../logger.js";
 import { deletePrivateObject, getStorageDiagnostics, putPrivateObject, signedDocumentUrl } from "../storage.js";
@@ -652,7 +652,7 @@ adminDrivers.post(
     const client = await pool.connect();
     try {
       await client.query("BEGIN");
-      const app = await client.query("SELECT status FROM driver_applications WHERE id=$1 FOR UPDATE", [
+      const app = await client.query("SELECT user_id, status FROM driver_applications WHERE id=$1 FOR UPDATE", [
         req.params.id
       ]);
       if (!app.rowCount) {
@@ -692,7 +692,7 @@ adminDrivers.post(
     const client = await pool.connect();
     try {
       await client.query("BEGIN");
-      const app = await client.query("SELECT status FROM driver_applications WHERE id=$1 FOR UPDATE", [
+      const app = await client.query("SELECT user_id, status FROM driver_applications WHERE id=$1 FOR UPDATE", [
         req.params.id
       ]);
       if (!app.rowCount) {
@@ -708,6 +708,12 @@ adminDrivers.post(
          SET status='rejected', reviewed_at=NOW(), reviewed_by=$2, rejection_reason=$3, updated_at=NOW()
          WHERE id=$1`,
         [req.params.id, req.auth!.userId, reason]
+      );
+      await client.query(
+        `UPDATE auth_phone_identities
+         SET is_active = FALSE
+         WHERE user_id = $1 AND role = 'driver'`,
+        [app.rows[0].user_id]
       );
       await client.query(
         `INSERT INTO driver_approval_history(application_id, administrator_id, previous_status, new_status, comments)
@@ -743,8 +749,14 @@ driverDocuments.post(
         applicationId: created.rows[0].id,
         status: created.rows[0].status
       });
-    } catch {
+    } catch (e: any) {
       await client.query("ROLLBACK").catch(() => undefined);
+      if (e?.code === "23514") {
+        return res.status(409).json({
+          error: `Cupo máximo de ${MAX_REGISTERED_DRIVERS} conductores alcanzado.`,
+          capacity: MAX_REGISTERED_DRIVERS
+        });
+      }
       return res.status(500).json({ error: "No se pudo crear la solicitud" });
     } finally {
       client.release();

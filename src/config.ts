@@ -18,6 +18,7 @@ const Env = z
     TWILIO_ACCOUNT_SID: z.string().startsWith("AC"),
     TWILIO_AUTH_TOKEN: z.string().min(1),
     TWILIO_VERIFY_SERVICE_SID: z.string().startsWith("VA"),
+    TWILIO_VERIFY_BASE_URL: z.string().url().default("https://verify.twilio.com"),
     CORS_ORIGINS: z.string().default("http://localhost:5173"),
     APP_PUBLIC_URL: z.string().url().default("http://localhost:3000"),
     GOOGLE_MAPS_API_KEY: z.string().optional(),
@@ -53,6 +54,13 @@ const Env = z
           code: "custom",
           path: ["GOOGLE_PLACES_BASE_URL"],
           message: "En producción los endpoints de Google Maps deben apuntar exclusivamente a googleapis.com"
+        });
+      }
+      if (cfg.TWILIO_VERIFY_BASE_URL !== "https://verify.twilio.com") {
+        ctx.addIssue({
+          code: "custom",
+          path: ["TWILIO_VERIFY_BASE_URL"],
+          message: "En producción TWILIO_VERIFY_BASE_URL debe apuntar exclusivamente a https://verify.twilio.com"
         });
       }
     }

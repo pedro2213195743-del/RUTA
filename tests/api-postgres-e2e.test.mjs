@@ -20,7 +20,8 @@ const mockGoogleServer = http.createServer((req, res) => {
   req.on("data", (c) => chunks.push(c));
   req.on("end", () => {
     const rawBody = Buffer.concat(chunks).toString("utf8");
-    const parsedBody = rawBody ? JSON.parse(rawBody) : null;
+    const isJson = String(req.headers["content-type"] || "").includes("application/json");
+    const parsedBody = rawBody && isJson ? JSON.parse(rawBody) : null;
     const urlObj = new URL(req.url, "http://127.0.0.1");
     capturedGoogleRequests.push({
       method: req.method,
@@ -31,6 +32,16 @@ const mockGoogleServer = http.createServer((req, res) => {
     });
 
     res.setHeader("Content-Type", "application/json");
+
+    if (req.method === "POST" && urlObj.pathname.includes("/v2/Services/") && urlObj.pathname.endsWith("/Verifications")) {
+      return res.end(JSON.stringify({ sid: "VE_TEST_001", status: "pending" }));
+    }
+
+    if (req.method === "POST" && urlObj.pathname.includes("/v2/Services/") && urlObj.pathname.endsWith("/VerificationCheck")) {
+      const formParams = new URLSearchParams(rawBody);
+      const code = formParams.get("Code");
+      return res.end(JSON.stringify({ status: code === "123456" ? "approved" : "pending" }));
+    }
 
     if (req.method === "POST" && urlObj.pathname === "/v1/places:autocomplete") {
       return res.end(
@@ -176,6 +187,7 @@ process.env.GOOGLE_MAPS_API_KEY = "test_server_only_google_key";
 process.env.GOOGLE_PLACES_BASE_URL = mockGoogleBase;
 process.env.GOOGLE_ROUTES_BASE_URL = mockGoogleBase;
 process.env.GOOGLE_GEOCODE_BASE_URL = mockGoogleBase;
+process.env.TWILIO_VERIFY_BASE_URL = mockGoogleBase;
 
 const { createApp } = await import("../dist/app.js");
 const { APP_VERSION } = await import("../dist/domain.js");
@@ -195,7 +207,7 @@ function formatIsoDateInTimeZone(date, timeZone) {
   return `${year}-${month}-${day}`;
 }
 
-test("Flujo integral HTTP + PostgreSQL + Google Places (New) & Routes API (Fases 2, 3 y 4)", async (t) => {
+test("Flujo integral HTTP + PostgreSQL + Google Places (New) & Routes API (Fases 2, 3, 4 y 5)", async (t) => {
   const app = createApp();
   const server = await new Promise((resolve) => {
     const s = app.listen(0, "127.0.0.1", () => resolve(s));
@@ -490,9 +502,116 @@ test("Flujo integral HTTP + PostgreSQL + Google Places (New) & Routes API (Fases
   assert.equal(report.status, 200);
   assert.ok(Number(report.data.totals.gross_driver_fare_mxn) >= 111.53);
 
-  // Revocación inmediata de sesión
+  // 9. Revocación inmediata de sesión
   await pool.query("UPDATE auth_phone_identities SET is_active=FALSE WHERE user_id=$1", [
     passengerUser
   ]);
   assert.equal((await apiCall(`/api/rides/${rideId}`, passengerToken)).status, 401);
+
+  // 10. Fase 5: Prueba real de concurrencia HTTP para el límite máximo de 30 conductores registrados
+  // Actualmente existe 1 conductor activo (driverUser). Insertamos 27 conductores adicionales = 28 activos (quedan exactamente 2 lugares: #29 y #30).
+  for (let i = 1; i <= 27; i++) {
+    const u = (
+      await pool.query("INSERT INTO users(full_name) VALUES($1) RETURNING id", [
+        `Conductor Base ${i}`
+      ])
+    ).rows[0].id;
+    createdUserIds.push(u);
+    const p = `+52227${String(crypto.randomInt(1000000, 8999999))}`;
+    await pool.query(
+      "INSERT INTO auth_phone_identities(user_id, phone_e164, role, is_active) VALUES($1, $2, 'driver', TRUE)",
+      [u, p]
+    );
+    await pool.query(
+      "INSERT INTO driver_applications(user_id, status, submitted_at) VALUES($1, 'authorized', NOW())",
+      [u]
+    );
+  }
+
+  // Lanzar 7 solicitudes HTTP SIMULTÁNEAS a POST /api/signup/driver/verify compitiendo por los últimos 2 lugares (cupo 30)
+  const raceCandidates = Array.from({ length: 7 }, (_, idx) => ({
+    fullName: `Candidato Concurrente ${idx + 1}`,
+    phone: `+52228${String(1000000 + idx * 11111 + Number(randSuffix.slice(0, 4)))}`
+  }));
+
+  const raceResponses = await Promise.all(
+    raceCandidates.map((cand) =>
+      apiCall("/api/signup/driver/verify", "", "POST", {
+        phone: cand.phone,
+        fullName: cand.fullName,
+        code: "123456",
+        privacyAccepted: true
+      })
+    )
+  );
+
+  // Registrar los IDs creados para limpieza al cerrar el test
+  const createdRacePhones = raceCandidates.map((c) => c.phone);
+  const createdRaceRows = await pool.query(
+    "SELECT user_id FROM auth_phone_identities WHERE phone_e164 = ANY($1::text[])",
+    [createdRacePhones]
+  );
+  createdRaceRows.rows.forEach((r) => createdUserIds.push(r.user_id));
+
+  const succeeded201 = raceResponses.filter((r) => r.status === 201);
+  const rejected409 = raceResponses.filter((r) => r.status === 409);
+  assert.equal(
+    succeeded201.length,
+    2,
+    `Exactamente 2 conductores debieron lograr los cupos #29 y #30, pero se obtuvieron ${succeeded201.length}`
+  );
+  assert.equal(
+    rejected409.length,
+    5,
+    `Exactamente 5 solicitudes concurrentes debieron rechazarse con 409, pero se obtuvieron ${rejected409.length}`
+  );
+
+  const totalDriversInDb = (
+    await pool.query(
+      "SELECT count(*)::int AS total FROM auth_phone_identities WHERE role = 'driver' AND is_active = TRUE"
+    )
+  ).rows[0].total;
+  assert.equal(totalDriversInDb, 30, "El total de conductores activos jamás debe superar 30");
+
+  // Un intento #31 en /api/signup/driver/start debe bloquearse de inmediato con 409 antes de enviar SMS
+  const blockedStart31 = await apiCall("/api/signup/driver/start", "", "POST", {
+    phone: `+52226${randSuffix}`,
+    fullName: "Conductor 31 Bloqueado",
+    privacyAccepted: true
+  });
+  assert.equal(blockedStart31.status, 409);
+
+  // En cambio, el registro de pasajeros sigue abierto normalmente incluso con los 30 conductores llenos
+  const passPhoneNew = `+52225${randSuffix}`;
+  const passSignupOk = await apiCall("/api/signup/passenger/verify", "", "POST", {
+    phone: passPhoneNew,
+    fullName: "Pasajero Nuevo Con Cupo Lleno",
+    code: "123456",
+    privacyAccepted: true
+  });
+  assert.equal(passSignupOk.status, 201);
+  const newPassRow = await pool.query(
+    "SELECT user_id FROM auth_phone_identities WHERE phone_e164 = $1",
+    [passPhoneNew]
+  );
+  newPassRow.rows.forEach((r) => createdUserIds.push(r.user_id));
+
+  // Rechazar administrativamente uno de los expedientes pendientes revoca su sesión y libera exactamente 1 cupo (30 -> 29)
+  const winnerAppId = succeeded201[0].data.applicationId;
+  const winnerToken = succeeded201[0].data.accessToken;
+  const adminRejectRes = await apiCall(
+    `/api/admin/drivers/applications/${winnerAppId}/reject`,
+    adminToken,
+    "POST",
+    { reason: "Documento ilegible en revisión" }
+  );
+  assert.equal(adminRejectRes.status, 200);
+  assert.equal((await apiCall("/api/auth/me", winnerToken)).status, 401);
+
+  const driversAfterReject = (
+    await pool.query(
+      "SELECT count(*)::int AS total FROM auth_phone_identities WHERE role = 'driver' AND is_active = TRUE"
+    )
+  ).rows[0].total;
+  assert.equal(driversAfterReject, 29);
 });

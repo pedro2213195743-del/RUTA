@@ -7,7 +7,8 @@ export async function twilioVerify(
   path: "Verifications" | "VerificationCheck",
   fields: Record<string, string>
 ): Promise<{ status?: string; sid?: string; message?: string }> {
-  const url = `https://verify.twilio.com/v2/Services/${env.TWILIO_VERIFY_SERVICE_SID}/${path}`;
+  const base = env.TWILIO_VERIFY_BASE_URL.replace(/\/$/, "");
+  const url = `${base}/v2/Services/${env.TWILIO_VERIFY_SERVICE_SID}/${path}`;
   const auth = Buffer.from(`${env.TWILIO_ACCOUNT_SID}:${env.TWILIO_AUTH_TOKEN}`).toString("base64");
   const response = await fetch(url, {
     method: "POST",

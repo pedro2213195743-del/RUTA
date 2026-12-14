@@ -135,10 +135,10 @@ test("Frontend utils: decodificación de polilínea, proyección SVG, duraciones
   assert.equal(sanitizeCsvCell(150.25), `"150.25"`);
 });
 
-test("Integridad estructural de migraciones SQL (000 a 017) y configuración CI/Netlify", () => {
+test("Integridad estructural de migraciones SQL (000 a 018) y configuración CI/Netlify", () => {
   const migrationsDir = path.join(rootDir, "migrations");
   const files = fs.readdirSync(migrationsDir).filter((f) => f.endsWith(".sql")).sort();
-  assert.equal(files.length, 18, "Deben existir exactamente las migraciones 000 a 017");
+  assert.equal(files.length, 19, "Deben existir exactamente las migraciones 000 a 018");
   files.forEach((file, idx) => {
     const prefix = String(idx).padStart(3, "0");
     assert.ok(file.startsWith(`${prefix}_`), `Orden numérico esperado ${prefix}_ en ${file}`);
@@ -388,4 +388,25 @@ test("Fase 4 — Validación geográfica de México, precisión GPS y transferen
   assert.equal(parsedWaze.searchParams.get("ll"), "19.031200,-98.232600");
   assert.equal(parsedWaze.searchParams.get("from"), "18.969200,-98.248100");
   assert.equal(parsedWaze.searchParams.get("navigate"), "yes");
+});
+
+test("Fase 5 — Reglas Comerciales Obligatorias: constantes inmutables (30 conductores, 5 pasajeros, $15 MXN/km sin redondear km)", async () => {
+  const {
+    MAX_REGISTERED_DRIVERS,
+    MAX_PASSENGERS_PER_VEHICLE,
+    TARIFF_MXN_PER_KM,
+    priceForMeters
+  } = await loadDomainModule();
+
+  assert.equal(MAX_REGISTERED_DRIVERS, 30);
+  assert.equal(MAX_PASSENGERS_PER_VEHICLE, 5);
+  assert.equal(TARIFF_MXN_PER_KM, 15);
+
+  // Misma tarifa dentro y fuera del municipio, sin redondear kilómetros hacia arriba:
+  // 1,050 m (1.05 km en San Bernabé Temoxtitla) => 1050 * 0.015 = $15.75 MXN (jamás 2 km = $30.00)
+  assert.equal(priceForMeters(1050), 15.75);
+  // 1,401 m => 1401 * 0.015 = $21.015 => $21.02 MXN
+  assert.equal(priceForMeters(1401), 21.02);
+  // 42,875 m (viaje intermunicipal Ocoyucan -> Tlaxcala) => 42875 * 0.015 = $643.125 => $643.13 MXN
+  assert.equal(priceForMeters(42875), 643.13);
 });

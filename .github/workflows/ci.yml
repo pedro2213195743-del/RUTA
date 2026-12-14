@@ -65,14 +65,14 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22
-      - name: Apply migrations 000–017 in order
+      - name: Apply migrations 000–018 in order
         run: |
           set -euo pipefail
           for migration in $(ls migrations/*.sql | sort); do
             echo "Applying ${migration}"
             psql -h 127.0.0.1 -U ruta -d ruta_ci -v ON_ERROR_STOP=1 -f "$migration"
           done
-      - name: Run all PostgreSQL integration suites (v20–v26)
+      - name: Run all PostgreSQL integration suites (v20–v35)
         run: |
           set -euo pipefail
           for sql_test in $(ls tests/*.integration.sql | sort); do

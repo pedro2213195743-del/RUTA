@@ -3,8 +3,9 @@ import { z } from "zod";
 import { pool } from "../db.js";
 import { env } from "../config.js";
 import { issueAccessToken } from "../auth.js";
-import { normalizeMexicanPhone } from "../domain.js";
+import { MAX_REGISTERED_DRIVERS, normalizeMexicanPhone } from "../domain.js";
 import { asyncHandler } from "../http.js";
+import { logger } from "../logger.js";
 import {
   twilioVerify,
   checkOtpSendAllowed,
@@ -31,6 +32,29 @@ const verifySchema = baseSchema.extend({
   code: z.string().trim().regex(/^\d{4,10}$/, "Código SMS inválido")
 });
 
+async function getRemainingDriverSlotsSnapshot(): Promise<{
+  maxCapacity: number;
+  registeredCount: number;
+  hasSlot: boolean;
+}> {
+  const res = await pool.query(
+    `SELECT
+       COALESCE((SELECT max_authorized FROM driver_capacity_control WHERE id = 1), $1)::int AS max_cap,
+       GREATEST(
+         (SELECT count(*)::int FROM auth_phone_identities WHERE role = 'driver' AND is_active = TRUE),
+         (SELECT count(*)::int FROM driver_applications WHERE status <> 'rejected')
+       )::int AS used_slots`,
+    [MAX_REGISTERED_DRIVERS]
+  );
+  const maxCapacity = Math.min(MAX_REGISTERED_DRIVERS, Number(res.rows[0]?.max_cap ?? MAX_REGISTERED_DRIVERS));
+  const registeredCount = Number(res.rows[0]?.used_slots ?? 0);
+  return {
+    maxCapacity,
+    registeredCount,
+    hasSlot: registeredCount < maxCapacity
+  };
+}
+
 function register(role: "driver" | "passenger") {
   publicSignup.post(
     `/${role}/start`,
@@ -49,6 +73,18 @@ function register(role: "driver" | "passenger") {
             error: "Este número ya tiene una cuenta RUTA. Inicia sesión o contacta a soporte."
           });
         }
+
+        if (role === "driver") {
+          const cap = await getRemainingDriverSlotsSnapshot();
+          if (!cap.hasSlot) {
+            return res.status(409).json({
+              error: `El cupo máximo de ${cap.maxCapacity} conductores registrados en RUTA está completo.`,
+              capacity: cap.maxCapacity,
+              registeredDrivers: cap.registeredCount
+            });
+          }
+        }
+
         const ip = req.ip || "127.0.0.1";
         const allowed = await checkOtpSendAllowed(parsed.data.phone, ip);
         if (!allowed) {
@@ -57,7 +93,8 @@ function register(role: "driver" | "passenger") {
         await recordOtpSendEvent(parsed.data.phone, ip);
         await twilioVerify("Verifications", { To: parsed.data.phone, Channel: "sms" });
         return res.json({ success: true, message: "Te enviamos un código SMS." });
-      } catch {
+      } catch (err) {
+        logger.error("public_signup_start_failed", { err, role });
         return res.status(502).json({ error: "No fue posible enviar el código SMS." });
       }
     })
@@ -87,6 +124,17 @@ function register(role: "driver" | "passenger") {
         return res.status(409).json({ error: "Este número ya tiene una cuenta RUTA." });
       }
 
+      if (role === "driver") {
+        const cap = await getRemainingDriverSlotsSnapshot();
+        if (!cap.hasSlot) {
+          return res.status(409).json({
+            error: `El cupo máximo de ${cap.maxCapacity} conductores registrados en RUTA está completo.`,
+            capacity: cap.maxCapacity,
+            registeredDrivers: cap.registeredCount
+          });
+        }
+      }
+
       // Verificar código con Twilio fuera de la transacción de base de datos para no retener conexiones del pool.
       let checked: { status?: string };
       try {
@@ -94,7 +142,8 @@ function register(role: "driver" | "passenger") {
           To: parsed.data.phone,
           Code: parsed.data.code
         });
-      } catch {
+      } catch (err) {
+        logger.error("public_signup_twilio_verify_failed", { err, role });
         return res.status(502).json({ error: "No fue posible verificar el código SMS." });
       }
 
@@ -110,6 +159,31 @@ function register(role: "driver" | "passenger") {
       try {
         await client.query("BEGIN");
         inTx = true;
+
+        if (role === "driver") {
+          // Serializar registros simultáneos de conductores sobre la fila maestra de capacidad
+          const capRow = await client.query(
+            "SELECT max_authorized FROM driver_capacity_control WHERE id = 1 FOR UPDATE"
+          );
+          const maxCap = Math.min(
+            MAX_REGISTERED_DRIVERS,
+            Number(capRow.rows[0]?.max_authorized ?? MAX_REGISTERED_DRIVERS)
+          );
+          const usedRes = await client.query(
+            `SELECT GREATEST(
+               (SELECT count(*)::int FROM auth_phone_identities WHERE role = 'driver' AND is_active = TRUE),
+               (SELECT count(*)::int FROM driver_applications WHERE status <> 'rejected')
+             )::int AS total`
+          );
+          if (Number(usedRes.rows[0].total) >= maxCap) {
+            await client.query("ROLLBACK");
+            inTx = false;
+            return res.status(409).json({
+              error: `El cupo máximo de ${maxCap} conductores registrados se completó.`,
+              capacity: maxCap
+            });
+          }
+        }
 
         const existing = await client.query(
           "SELECT 1 FROM auth_phone_identities WHERE phone_e164=$1",
@@ -157,14 +231,21 @@ function register(role: "driver" | "passenger") {
           ...(application ? { applicationId: application.id, status: application.status } : {}),
           message:
             role === "driver"
-              ? "Cuenta creada. Carga ambos lados de tu INE y espera la autorización administrativa."
-              : "Cuenta de pasajero creada. Ya puedes compartir tu ubicación y solicitar viajes."
+              ? "Cuenta creada dentro del cupo oficial (máx. 30 conductores). Carga ambos lados de tu INE y espera autorización."
+              : "Cuenta de pasajero creada. Ya puedes seleccionar origen y destino para solicitar viajes."
         });
       } catch (e: any) {
         if (inTx) await client.query("ROLLBACK").catch(() => undefined);
         if (e?.code === "23505") {
           return res.status(409).json({ error: "El número ya está registrado." });
         }
+        if (e?.code === "23514" && /cupo m[áa]ximo/i.test(String(e?.message || ""))) {
+          return res.status(409).json({
+            error: `El cupo máximo de ${MAX_REGISTERED_DRIVERS} conductores registrados está completo.`,
+            capacity: MAX_REGISTERED_DRIVERS
+          });
+        }
+        logger.error("public_signup_tx_failed", { err: e, role });
         return res.status(500).json({ error: "No se pudo completar el registro." });
       } finally {
         client.release();
