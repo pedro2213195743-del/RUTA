@@ -17,6 +17,12 @@ import {
   isValidCoverageMunicipalityCode
 } from "../municipalitiesCatalog.js";
 import { logger } from "../logger.js";
+import {
+  MapsQuotaError,
+  acquireMapsExternalCallBudget,
+  getCachedMapsResponse,
+  setCachedMapsResponse
+} from "../mapsProtection.js";
 import { notifyUser } from "../notifications.js";
 
 export const mobility = Router();
@@ -110,7 +116,17 @@ mobility.post(
       return res.status(400).json({ error: "Ingresa al menos 2 caracteres para autocompletar." });
     }
     const center = resolveBiasCenter(parsed.data.bias);
+    const autoCacheKey = `auto:${parsed.data.input.toLowerCase()}:${center.latitude.toFixed(3)}:${center.longitude.toFixed(3)}`;
+    const cachedAuto = getCachedMapsResponse<{ suggestions: unknown[] }>(autoCacheKey);
+    if (cachedAuto) {
+      return res.json(cachedAuto);
+    }
     try {
+      acquireMapsExternalCallBudget({
+        userId: req.auth!.userId,
+        bucket: "places",
+        dailyCap: env.GOOGLE_MAPS_DAILY_CAP
+      });
       const base = env.GOOGLE_PLACES_BASE_URL.replace(/\/$/, "");
       const payload: Record<string, unknown> = {
         input: parsed.data.input,
@@ -161,8 +177,13 @@ mobility.post(
           };
         });
 
-      return res.json({ suggestions });
+      const responseBody = { suggestions };
+      setCachedMapsResponse(autoCacheKey, responseBody, 3 * 60 * 1000);
+      return res.json(responseBody);
     } catch (e: any) {
+      if (e instanceof MapsQuotaError) {
+        return res.status(e.statusCode).json({ error: e.message, reason: e.reason });
+      }
       const missingKey = e?.message === "GOOGLE_MAPS_API_KEY_NOT_CONFIGURED";
       if (!missingKey) {
         logger.error("google_places_autocomplete_failed", { err: e });
@@ -190,7 +211,17 @@ mobility.get(
         ? req.query.sessionToken
         : "";
 
+    const detailsCacheKey = `place:${placeId}`;
+    const cachedPlace = getCachedMapsResponse<Record<string, unknown>>(detailsCacheKey);
+    if (cachedPlace) {
+      return res.json(cachedPlace);
+    }
     try {
+      acquireMapsExternalCallBudget({
+        userId: req.auth!.userId,
+        bucket: "places",
+        dailyCap: env.GOOGLE_MAPS_DAILY_CAP
+      });
       const base = env.GOOGLE_PLACES_BASE_URL.replace(/\/$/, "");
       const qs = new URLSearchParams({
         languageCode: "es",
@@ -218,7 +249,7 @@ mobility.get(
       const name = data.displayName?.text || data.shortFormattedAddress || data.formattedAddress || "";
       const address = data.formattedAddress || data.shortFormattedAddress || name;
 
-      return res.json({
+      const payloadOut = {
         place: {
           placeId: data.id || placeId,
           name,
@@ -226,8 +257,13 @@ mobility.get(
           location: { latitude: lat, longitude: lng },
           types: Array.isArray(data.types) ? data.types : []
         }
-      });
+      };
+      setCachedMapsResponse(detailsCacheKey, payloadOut, 10 * 60 * 1000);
+      return res.json(payloadOut);
     } catch (e: any) {
+      if (e instanceof MapsQuotaError) {
+        return res.status(e.statusCode).json({ error: e.message, reason: e.reason });
+      }
       const missingKey = e?.message === "GOOGLE_MAPS_API_KEY_NOT_CONFIGURED";
       if (!missingKey) {
         logger.error("google_place_details_failed", { err: e });
@@ -253,7 +289,17 @@ mobility.post(
     const q = searchPlacesSchema.safeParse(req.body);
     if (!q.success) return res.status(400).json({ error: "Escribe una calle, número o establecimiento válido." });
     const center = resolveBiasCenter(q.data.bias);
+    const srchCacheKey = `search:${q.data.query.toLowerCase()}:${center.latitude.toFixed(3)}:${center.longitude.toFixed(3)}`;
+    const cachedSearch = getCachedMapsResponse<Record<string, unknown>>(srchCacheKey);
+    if (cachedSearch) {
+      return res.json(cachedSearch);
+    }
     try {
+      acquireMapsExternalCallBudget({
+        userId: req.auth!.userId,
+        bucket: "places",
+        dailyCap: env.GOOGLE_MAPS_DAILY_CAP
+      });
       const base = env.GOOGLE_PLACES_BASE_URL.replace(/\/$/, "");
       const data = await googleFetch(`${base}/v1/places:searchText`, {
         method: "POST",
@@ -271,7 +317,7 @@ mobility.post(
         fieldMask:
           "places.id,places.displayName,places.formattedAddress,places.shortFormattedAddress,places.location,places.types"
       });
-      return res.json({
+      const searchOut = {
         places: (data.places || [])
           .filter((p: any) =>
             isValidMexicoCoordinate(p.location?.latitude, p.location?.longitude)
@@ -286,8 +332,13 @@ mobility.post(
             },
             types: p.types || []
           }))
-      });
+      };
+      setCachedMapsResponse(srchCacheKey, searchOut, 5 * 60 * 1000);
+      return res.json(searchOut);
     } catch (e: any) {
+      if (e instanceof MapsQuotaError) {
+        return res.status(e.statusCode).json({ error: e.message, reason: e.reason });
+      }
       const missingKey = e?.message === "GOOGLE_MAPS_API_KEY_NOT_CONFIGURED";
       if (!missingKey) {
         logger.error("google_places_search_failed", { err: e });
@@ -321,7 +372,20 @@ mobility.post(
       });
     }
 
+    const revCacheKey = `rev:${latitude.toFixed(4)}:${longitude.toFixed(4)}`;
+    const cachedRev = getCachedMapsResponse<{ label: string; formattedAddress: string; source: string }>(revCacheKey);
+    if (cachedRev) {
+      return res.json({
+        ...cachedRev,
+        location: { latitude, longitude }
+      });
+    }
     try {
+      acquireMapsExternalCallBudget({
+        userId: req.auth!.userId,
+        bucket: "places",
+        dailyCap: env.GOOGLE_MAPS_DAILY_CAP
+      });
       const base = env.GOOGLE_GEOCODE_BASE_URL.replace(/\/$/, "");
       const qs = new URLSearchParams({
         latlng: `${latitude},${longitude}`,
@@ -337,6 +401,11 @@ mobility.post(
       const first = Array.isArray(data?.results) ? data.results[0] : null;
       const formatted = typeof first?.formatted_address === "string" ? first.formatted_address.trim() : "";
       if (response.ok && formatted) {
+        setCachedMapsResponse(
+          revCacheKey,
+          { label: formatted, formattedAddress: formatted, source: "google_geocoding" },
+          5 * 60 * 1000
+        );
         return res.json({
           label: formatted,
           formattedAddress: formatted,
@@ -350,7 +419,10 @@ mobility.post(
         location: { latitude, longitude },
         source: "coordinates"
       });
-    } catch {
+    } catch (e: any) {
+      if (e instanceof MapsQuotaError) {
+        return res.status(e.statusCode).json({ error: e.message, reason: e.reason });
+      }
       return res.json({
         label: fallbackLabel,
         formattedAddress: fallbackLabel,
@@ -388,6 +460,11 @@ mobility.post(
     }
 
     try {
+      acquireMapsExternalCallBudget({
+        userId: req.auth!.userId,
+        bucket: "routes",
+        dailyCap: env.GOOGLE_MAPS_DAILY_CAP
+      });
       const base = env.GOOGLE_ROUTES_BASE_URL.replace(/\/$/, "");
       const data = await googleFetch(`${base}/directions/v2:computeRoutes`, {
         method: "POST",
@@ -479,6 +556,9 @@ mobility.post(
         priceFrozenAfterAcceptance: true
       });
     } catch (e: any) {
+      if (e instanceof MapsQuotaError) {
+        return res.status(e.statusCode).json({ error: e.message, reason: e.reason });
+      }
       const missingKey = e?.message === "GOOGLE_MAPS_API_KEY_NOT_CONFIGURED";
       if (!missingKey) {
         logger.error("google_routes_quote_failed", { err: e });

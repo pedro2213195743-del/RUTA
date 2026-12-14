@@ -5,12 +5,26 @@ import { createApp } from "./app.js";
 import { logger } from "./logger.js";
 
 const app = createApp();
+const HOUSEKEEPING_INTERVAL_MS = 6 * 60 * 60 * 1000;
+
+async function runScheduledHousekeeping() {
+  try {
+    const res = await pool.query("SELECT ruta_purge_expired_operational_data() AS summary");
+    logger.info("scheduled_housekeeping_completed", {
+      summary: res.rows[0]?.summary || {}
+    });
+  } catch (err) {
+    logger.error("scheduled_housekeeping_failed", { err });
+  }
+}
+
 const server = app.listen(env.PORT, () => {
   logger.info("server_started", {
     port: env.PORT,
     nodeEnv: env.NODE_ENV,
     version: APP_VERSION
   });
+  setInterval(() => void runScheduledHousekeeping(), HOUSEKEEPING_INTERVAL_MS).unref();
 });
 
 function shutdown(signal: string) {

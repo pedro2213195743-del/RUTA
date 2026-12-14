@@ -824,4 +824,50 @@ test("Fase 9 — Suite Maestra de Pruebas Obligatorias (Autenticación, Autoriza
   } finally {
     fs.rmSync(tmpKeystoreDir, { recursive: true, force: true });
   }
+
+  // =========================================================================
+  // 7. MITIGACIÓN DE RIESGOS EN VIVO: CACHÉ GOOGLE MAPS + LIBERACIÓN DE CUPOS INACTIVOS
+  // =========================================================================
+  // Segunda llamada idéntica a /api/places/reverse debe servirse desde caché y reflejarse en /system/health
+  assert.equal(
+    (
+      await callJson("/api/places/reverse", passengerToken, "POST", {
+        latitude: 18.9692,
+        longitude: -98.2481
+      })
+    ).status,
+    200
+  );
+  const sysHealth = await callJson("/api/admin/drivers/system/health", adminToken);
+  assert.equal(sysHealth.status, 200);
+  assert.ok(sysHealth.data.mapsQuota.cacheHitsToday >= 1);
+
+  // Crear un expediente abandonado hace 96 horas sin documentos INE y liberarlo con /applications/release-stale
+  const staleDrvSignup = await callJson("/api/signup/driver/verify", "", "POST", {
+    phone: `+522229${suffix}`,
+    fullName: "Aspirante Abandonado 96h",
+    code: "654321",
+    privacyAccepted: true
+  });
+  assert.equal(staleDrvSignup.status, 201);
+  const staleUserRow = await pool.query(
+    "SELECT user_id FROM driver_applications WHERE id = $1",
+    [staleDrvSignup.data.applicationId]
+  );
+  createdUserIds.push(staleUserRow.rows[0].user_id);
+
+  await pool.query(
+    "UPDATE driver_applications SET updated_at = NOW() - INTERVAL '96 hours' WHERE id = $1",
+    [staleDrvSignup.data.applicationId]
+  );
+
+  const releaseRes = await callJson(
+    "/api/admin/drivers/applications/release-stale",
+    adminToken,
+    "POST",
+    { inactiveHours: 72 }
+  );
+  assert.equal(releaseRes.status, 200);
+  assert.equal(releaseRes.data.releasedSlots, 1);
+  assert.equal((await callJson("/api/auth/me", staleDrvSignup.data.accessToken)).status, 401);
 });

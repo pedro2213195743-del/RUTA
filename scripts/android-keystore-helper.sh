@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Herramienta segura de inspección, verificación y generación de llave de firma permanente para RUTA Android.
+# Herramienta segura de inspección, generación y respaldo cifrado AES-256 PBKDF2 de la llave permanente RUTA Android.
 # Reglas de seguridad:
 # 1. Jamás sobrescribe un archivo keystore existente.
-# 2. Jamás permite guardar un keystore dentro del árbol Git del repositorio (resolviendo symlinks con realpath).
-# 3. Bloquea el uso de cualquier contraseña comprometida históricamente en CI.
+# 2. Jamás permite guardar un keystore sin cifrar dentro del árbol Git del repositorio (resolviendo symlinks).
+# 3. Permite cifrar y restaurar respaldos con AES-256-CBC + PBKDF2-HMAC-SHA256 (600,000 iteraciones) + verificación SHA-256.
 
 if git_top="$(git rev-parse --show-toplevel 2>/dev/null)" && [[ -n "$git_top" ]]; then
   REPO_ROOT="$(cd "$git_top" && pwd -P)"
@@ -14,19 +14,48 @@ else
   REPO_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd -P)"
 fi
 
+assert_outside_repo() {
+  local target_path="$1"
+  mkdir -p "$(dirname "$target_path")"
+  local abs_target
+  abs_target="$(cd "$(dirname "$target_path")" && pwd -P)/$(basename "$target_path")"
+  case "$abs_target" in
+    "${REPO_ROOT}"/*)
+      echo "BLOQUEADO POR SEGURIDAD: No se permite guardar llaves fuera de cifrado dentro del repositorio (${REPO_ROOT})." >&2
+      exit 1
+      ;;
+  esac
+  printf '%s' "$abs_target"
+}
+
+sha256_file() {
+  local f="$1"
+  if command -v sha256sum >/dev/null 2>&1; then
+    sha256sum "$f" | awk '{print $1}'
+  else
+    openssl dgst -sha256 "$f" | awk '{print $NF}'
+  fi
+}
+
 usage() {
   cat <<'EOF'
 Uso:
   scripts/android-keystore-helper.sh inspect-apk <archivo.apk>
-      Muestra el propietario y la huella SHA-256 del certificado con el que fue firmado un APK existente.
-      Ejecuta esto PRIMERO sobre cualquier APK ya distribuido antes de crear o rotar llaves.
+      Muestra propietario y huella SHA-256 del certificado de un APK ya distribuido.
 
   scripts/android-keystore-helper.sh verify-keystore <ruta_keystore.p12> <alias>
-      Muestra la huella pública SHA-256 de tu keystore permanente para confirmar que coincide con el APK distribuido.
+      Muestra la huella pública SHA-256 de tu keystore permanente.
 
   scripts/android-keystore-helper.sh generate-permanent <ruta_fuera_del_repo/ruta-permanent.p12> [alias]
-      Genera un keystore PKCS12 RSA-4096 permanente (10,000 días) FUERA del repositorio con contraseña aleatoria
-      de alta entropía, sin sobrescribir jamás un archivo previo, e imprime su codificación Base64 para GitHub Secrets.
+      Genera un keystore PKCS12 RSA-4096 permanente (10,000 días) FUERA del repositorio e imprime Base64 para GitHub Secrets.
+
+  scripts/android-keystore-helper.sh encrypt-backup <ruta_keystore.p12> <salida.p12.enc>
+      Cifra tu keystore permanente con AES-256-CBC + PBKDF2-SHA256 (600,000 iteraciones) y guarda su huella .sha256
+      para respaldarlo de forma segura en Google Drive, correo o memoria USB (estrategia 3-2-1).
+      (Usa RUTA_BACKUP_PASSPHRASE en entorno para automatización o solicita frase interactiva).
+
+  scripts/android-keystore-helper.sh decrypt-backup <entrada.p12.enc> <destino_fuera_del_repo.p12>
+      Descifra un respaldo .p12.enc fuera del repositorio sin sobrescribir archivos existentes y comprueba su integridad SHA-256.
 EOF
 }
 
@@ -54,19 +83,12 @@ case "$cmd" in
 
   generate-permanent)
     out_ks="${2:-}"
-    alias_name="${3:-ruta_production}"
+    alias_name="${3:-ruta_release}"
     if [[ -z "$out_ks" ]]; then
       echo "Error: indica una ruta de salida FUERA del repositorio (ej. \$HOME/ruta-secrets/ruta-permanent.p12)." >&2
       exit 1
     fi
-    mkdir -p "$(dirname "$out_ks")"
-    abs_out="$(cd "$(dirname "$out_ks")" && pwd -P)/$(basename "$out_ks")"
-    case "$abs_out" in
-      "${REPO_ROOT}"/*)
-        echo "BLOQUEADO POR SEGURIDAD: No se permite generar un keystore dentro del repositorio (${REPO_ROOT})." >&2
-        exit 1
-        ;;
-    esac
+    abs_out="$(assert_outside_repo "$out_ks")"
     if [[ -e "$abs_out" ]]; then
       echo "BLOQUEADO POR SEGURIDAD: El archivo ${abs_out} ya existe. No se sobrescribirá una llave existente." >&2
       exit 1
@@ -93,14 +115,73 @@ case "$cmd" in
     sha256_fp="$(keytool -list -v -keystore "$abs_out" -storepass "$ks_pass" -alias "$alias_name" | grep -i "SHA256:" | head -n 1 | awk '{print $2}')"
 
     echo "Keystore permanente generado exitosamente fuera del repositorio:"
-    echo "  Archivo PKCS12 (guardar respaldo offline cifrado): ${abs_out}"
-    echo "  Archivo Base64 para RUTA_KEYSTORE_BASE64:          ${b64_out}"
-    echo "  Alias (RUTA_KEY_ALIAS):                            ${alias_name}"
-    echo "  Huella pública SHA-256 del certificado:            ${sha256_fp}"
-    echo ""
-    echo "IMPORTANTE: Guarda la contraseña mostrada a continuación en tu gestor de contraseñas y en GitHub Secrets"
-    echo "(RUTA_KEYSTORE_PASSWORD y RUTA_KEY_PASSWORD), y elimina ${b64_out} tras cargarlo en GitHub Secrets:"
-    echo "  CONTRASEÑA GENERADA: ${ks_pass}"
+    echo "  Archivo PKCS12:                           ${abs_out}"
+    echo "  Archivo Base64 para RUTA_KEYSTORE_BASE64: ${b64_out}"
+    echo "  Alias (RUTA_KEY_ALIAS):                   ${alias_name}"
+    echo "  Huella pública SHA-256 del certificado:   ${sha256_fp}"
+    echo "  CONTRASEÑA GENERADA:                      ${ks_pass}"
+    ;;
+
+  encrypt-backup)
+    src_ks="${2:-}"
+    enc_out="${3:-}"
+    if [[ -z "$src_ks" || ! -f "$src_ks" || -z "$enc_out" ]]; then
+      echo "Error: especifica <ruta_keystore.p12> existente y <salida.p12.enc>." >&2
+      exit 1
+    fi
+    if [[ -e "$enc_out" ]]; then
+      echo "BLOQUEADO POR SEGURIDAD: ${enc_out} ya existe." >&2
+      exit 1
+    fi
+    umask 077
+    mkdir -p "$(dirname "$enc_out")"
+    orig_hash="$(sha256_file "$src_ks")"
+
+    if [[ -n "${RUTA_BACKUP_PASSPHRASE:-}" ]]; then
+      openssl enc -aes-256-cbc -pbkdf2 -iter 600000 -md sha256 -salt \
+        -in "$src_ks" -out "$enc_out" -pass env:RUTA_BACKUP_PASSPHRASE
+    else
+      openssl enc -aes-256-cbc -pbkdf2 -iter 600000 -md sha256 -salt \
+        -in "$src_ks" -out "$enc_out"
+    fi
+    printf '%s\n' "$orig_hash" > "${enc_out}.sha256"
+    chmod 600 "$enc_out" "${enc_out}.sha256"
+    echo "Respaldo cifrado AES-256 PBKDF2 generado:"
+    echo "  Archivo cifrado (seguro para Drive/USB): ${enc_out}"
+    echo "  Huella de verificación SHA-256:          ${orig_hash}"
+    ;;
+
+  decrypt-backup)
+    enc_in="${2:-}"
+    restored_out="${3:-}"
+    if [[ -z "$enc_in" || ! -f "$enc_in" || -z "$restored_out" ]]; then
+      echo "Error: especifica <entrada.p12.enc> y <destino_fuera_del_repo.p12>." >&2
+      exit 1
+    fi
+    abs_restored="$(assert_outside_repo "$restored_out")"
+    if [[ -e "$abs_restored" ]]; then
+      echo "BLOQUEADO POR SEGURIDAD: ${abs_restored} ya existe. No se sobrescribirá." >&2
+      exit 1
+    fi
+    umask 077
+    if [[ -n "${RUTA_BACKUP_PASSPHRASE:-}" ]]; then
+      openssl enc -d -aes-256-cbc -pbkdf2 -iter 600000 -md sha256 \
+        -in "$enc_in" -out "$abs_restored" -pass env:RUTA_BACKUP_PASSPHRASE
+    else
+      openssl enc -d -aes-256-cbc -pbkdf2 -iter 600000 -md sha256 \
+        -in "$enc_in" -out "$abs_restored"
+    fi
+    chmod 600 "$abs_restored"
+    restored_hash="$(sha256_file "$abs_restored")"
+    if [[ -f "${enc_in}.sha256" ]]; then
+      expected_hash="$(tr -d ' \n\r' < "${enc_in}.sha256")"
+      if [[ "$restored_hash" != "$expected_hash" ]]; then
+        rm -f "$abs_restored"
+        echo "ERROR CRÍTICO: La huella SHA-256 restaurada no coincide con el respaldo original." >&2
+        exit 1
+      fi
+    fi
+    echo "Keystore restaurado y verificado íntegramente (SHA-256: ${restored_hash}) en: ${abs_restored}"
     ;;
 
   *)

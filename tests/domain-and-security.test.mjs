@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
@@ -558,4 +559,79 @@ test("Fase 8 — Firebase Cloud Messaging y Chat Privado: 6 categorías FCM, pue
   assert.match(fcmKt, /RutaPushDispatcher\.dispatch\(eventType,\s*rideId\)/);
   assert.match(dispatcherKt, /object RutaPushDispatcher/);
   assert.match(mainActKt, /window\.__onRutaPushEvent/);
+});
+
+test("Mitigación de Riesgos (Sección F): respaldo cifrado AES-256 PBKDF2 del keystore Android y escudo financiero/caché de Google Maps", async () => {
+  // 1. Probar escudo financiero y caché de Google Maps (src/mapsProtection.ts)
+  const mp = await import("../dist/mapsProtection.js");
+  mp.resetMapsProtectionForTesting();
+
+  mp.setCachedMapsResponse("rev:18.9692:-98.2481", { label: "San Bernabé Temoxtitla" }, 60_000);
+  const hit = mp.getCachedMapsResponse("rev:18.9692:-98.2481");
+  assert.equal(hit?.label, "San Bernabé Temoxtitla");
+
+  // Límite por usuario por minuto (429)
+  mp.acquireMapsExternalCallBudget({ userId: "u1", bucket: "routes", perMinuteLimit: 2, dailyCap: 10 });
+  mp.acquireMapsExternalCallBudget({ userId: "u1", bucket: "routes", perMinuteLimit: 2, dailyCap: 10 });
+  assert.throws(
+    () => mp.acquireMapsExternalCallBudget({ userId: "u1", bucket: "routes", perMinuteLimit: 2, dailyCap: 10 }),
+    (err) => err?.statusCode === 429 && err?.reason === "user_rate_limit"
+  );
+
+  // Cortacircuitos diario de presupuesto (503)
+  mp.acquireMapsExternalCallBudget({ userId: "u2", bucket: "places", perMinuteLimit: 10, dailyCap: 3 });
+  assert.throws(
+    () => mp.acquireMapsExternalCallBudget({ userId: "u3", bucket: "places", perMinuteLimit: 10, dailyCap: 3 }),
+    (err) => err?.statusCode === 503 && err?.reason === "daily_budget_cap"
+  );
+
+  const stats = mp.getMapsProtectionStats(3);
+  assert.equal(stats.externalCallsToday, 3);
+  assert.equal(stats.cacheHitsToday, 1);
+  assert.equal(stats.rateLimitedCount, 1);
+  assert.equal(stats.budgetBlockedCount, 1);
+  mp.resetMapsProtectionForTesting();
+
+  // 2. Probar generación fuera del repo + respaldo cifrado AES-256 PBKDF2 + rechazo de clave errónea + restauración SHA-256
+  const tmpVault = fs.mkdtempSync("/tmp/ruta_vault_test_");
+  try {
+    const helper = path.join(rootDir, "scripts", "android-keystore-helper.sh");
+    const origP12 = path.join(tmpVault, "ruta-permanent.p12");
+    const encFile = path.join(tmpVault, "ruta-permanent.p12.enc");
+    const badOut = path.join(tmpVault, "bad-restored.p12");
+    const okOut = path.join(tmpVault, "ok-restored.p12");
+
+    execFileSync("bash", [helper, "generate-permanent", origP12, "ruta_release"], {
+      stdio: "pipe"
+    });
+    assert.equal(fs.existsSync(origP12), true);
+
+    execFileSync("bash", [helper, "encrypt-backup", origP12, encFile], {
+      env: { ...process.env, RUTA_BACKUP_PASSPHRASE: "FraseMaestraSecretaRUTA_2026!Ocoyucan" },
+      stdio: "pipe"
+    });
+    assert.equal(fs.existsSync(encFile), true);
+    assert.equal(fs.existsSync(`${encFile}.sha256`), true);
+
+    // Con frase incorrecta DEBE fallar el descifrado
+    assert.throws(() =>
+      execFileSync("bash", [helper, "decrypt-backup", encFile, badOut], {
+        env: { ...process.env, RUTA_BACKUP_PASSPHRASE: "FraseIncorrecta" },
+        stdio: "pipe"
+      })
+    );
+
+    // Con la frase correcta restaura bit a bit y verifica SHA-256
+    execFileSync("bash", [helper, "decrypt-backup", encFile, okOut], {
+      env: { ...process.env, RUTA_BACKUP_PASSPHRASE: "FraseMaestraSecretaRUTA_2026!Ocoyucan" },
+      stdio: "pipe"
+    });
+    assert.equal(
+      Buffer.compare(fs.readFileSync(origP12), fs.readFileSync(okOut)),
+      0,
+      "El keystore restaurado debe ser idéntico bit a bit al original"
+    );
+  } finally {
+    fs.rmSync(tmpVault, { recursive: true, force: true });
+  }
 });

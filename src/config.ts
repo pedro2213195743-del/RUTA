@@ -22,6 +22,7 @@ const Env = z
     CORS_ORIGINS: z.string().default("http://localhost:5173"),
     APP_PUBLIC_URL: z.string().url().default("http://localhost:3000"),
     GOOGLE_MAPS_API_KEY: z.string().optional(),
+    GOOGLE_MAPS_DAILY_CAP: z.coerce.number().int().min(50).max(500000).default(5000),
     GOOGLE_PLACES_BASE_URL: z.string().url().default("https://places.googleapis.com"),
     GOOGLE_ROUTES_BASE_URL: z.string().url().default("https://routes.googleapis.com"),
     GOOGLE_GEOCODE_BASE_URL: z.string().url().default("https://maps.googleapis.com"),

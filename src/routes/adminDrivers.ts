@@ -6,6 +6,7 @@ import { env } from "../config.js";
 import { APP_VERSION, MAX_REGISTERED_DRIVERS, computeApplicationDocStatus, detectImageType } from "../domain.js";
 import { asyncHandler, requireUuidParams } from "../http.js";
 import { getOperationalMetrics, logger } from "../logger.js";
+import { getMapsProtectionStats } from "../mapsProtection.js";
 import { deletePrivateObject, getStorageDiagnostics, putPrivateObject, signedDocumentUrl } from "../storage.js";
 
 export const adminDrivers = Router();
@@ -159,6 +160,7 @@ adminDrivers.get(
           env.TWILIO_ACCOUNT_SID && env.TWILIO_VERIFY_SERVICE_SID
         )
       },
+      mapsQuota: getMapsProtectionStats(env.GOOGLE_MAPS_DAILY_CAP),
       metrics: getOperationalMetrics(),
       generatedAt: new Date().toISOString()
     });
@@ -677,6 +679,76 @@ adminDrivers.post(
     } catch {
       await client.query("ROLLBACK").catch(() => undefined);
       return res.status(500).json({ error: "No se pudo registrar la corrección" });
+    } finally {
+      client.release();
+    }
+  })
+);
+
+
+// Liberación controlada de cupos retenidos por expedientes abandonados sin documentos (>72h por defecto)
+adminDrivers.post(
+  "/applications/release-stale",
+  asyncHandler(async (req, res) => {
+    const rawHours = Number(req.body?.inactiveHours ?? 72);
+    const inactiveHours =
+      Number.isInteger(rawHours) && rawHours >= 24 && rawHours <= 720 ? rawHours : 72;
+
+    const client = await pool.connect();
+    try {
+      await client.query("BEGIN");
+      const stale = await client.query(
+        `SELECT a.id, a.user_id, a.status
+         FROM driver_applications a
+         WHERE a.status IN ('incomplete', 'documentation_incomplete')
+           AND a.updated_at < NOW() - ($1::int * INTERVAL '1 hour')
+           AND NOT EXISTS (
+             SELECT 1 FROM driver_documents d WHERE d.application_id = a.id
+           )
+         FOR UPDATE OF a`,
+        [inactiveHours]
+      );
+
+      for (const row of stale.rows) {
+        await client.query(
+          `UPDATE driver_applications
+           SET status = 'rejected',
+               reviewed_at = NOW(),
+               reviewed_by = $2,
+               rejection_reason = $3,
+               updated_at = NOW()
+           WHERE id = $1`,
+          [
+            row.id,
+            req.auth!.userId,
+            `Liberación automática de cupo por expediente sin documentos tras ${inactiveHours} horas`
+          ]
+        );
+        await client.query(
+          "UPDATE auth_phone_identities SET is_active = FALSE WHERE user_id = $1 AND role = 'driver'",
+          [row.user_id]
+        );
+        await client.query(
+          `INSERT INTO driver_approval_history(application_id, administrator_id, previous_status, new_status, comments)
+           VALUES($1, $2, $3, 'rejected', $4)`,
+          [
+            row.id,
+            req.auth!.userId,
+            row.status,
+            `Liberación de cupo por inactividad documental mayor a ${inactiveHours} horas`
+          ]
+        );
+      }
+
+      await client.query("COMMIT");
+      return res.json({
+        success: true,
+        inactiveHours,
+        releasedSlots: stale.rowCount || 0
+      });
+    } catch (err) {
+      await client.query("ROLLBACK").catch(() => undefined);
+      throw err;
     } finally {
       client.release();
     }
