@@ -3,18 +3,19 @@ import { AdminPanel } from "./AdminPanel";
 import { AuthView } from "./AuthView";
 import { Avatar, PhotoLightbox } from "./CameraBox";
 import { PassengerView } from "./PassengerView";
-import type { MapPoint } from "./PassengerView";
+import type { GpsStatus, MapPoint } from "./PassengerView";
 import { ProDriverView } from "./ProDriverView";
 import { api, clearAccessToken, getAccessToken } from "./api";
 import type { AuthenticatedUser } from "./api";
-import { decodePolyline } from "./utils";
+import { classifyGpsAccuracy, decodePolyline } from "./utils";
 
-// Punto de operación inicial: San Bernabé Temoxtitla, Ocoyucan, Puebla
-const INITIAL_ORIGIN: MapPoint = {
+// Centro inicial del mapa: San Bernabé Temoxtitla, Ocoyucan, Puebla
+const INITIAL_MAP_CENTER: MapPoint = {
   lat: 18.9692,
   lng: -98.2481,
   label: "San Bernabé Temoxtitla, Ocoyucan, Puebla",
-  accuracyMeters: null
+  accuracyMeters: null,
+  source: "default"
 };
 
 const TILE_URL =
@@ -29,8 +30,13 @@ export function App() {
   const [booting, setBooting] = useState<boolean>(() => Boolean(getAccessToken()));
   const [sessionBanner, setSessionBanner] = useState("");
 
-  const [origin, setOrigin] = useState<MapPoint>(INITIAL_ORIGIN);
-  const [originReady, setOriginReady] = useState<boolean>(true);
+  const [origin, setOrigin] = useState<MapPoint>(INITIAL_MAP_CENTER);
+  const [originConfirmed, setOriginConfirmed] = useState<boolean>(false);
+  const [gpsStatus, setGpsStatus] = useState<GpsStatus>("locating");
+  const [mapPickTarget, setMapPickTarget] = useState<"origin" | "destination">("destination");
+  const mapPickTargetRef = useRef<"origin" | "destination">("destination");
+  const originConfirmedRef = useRef<boolean>(false);
+
   const [destination, setDestination] = useState<MapPoint | null>(null);
   const [activePolyline, setActivePolyline] = useState<string>("");
   const [peerLocation, setPeerLocation] = useState<{ lat: number; lng: number } | null>(null);
@@ -42,6 +48,14 @@ export function App() {
   } | null>(null);
   const [toast, setToast] = useState<{ ic: string; t: string; b: string } | null>(null);
   const toastTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    mapPickTargetRef.current = mapPickTarget;
+  }, [mapPickTarget]);
+
+  useEffect(() => {
+    originConfirmedRef.current = originConfirmed;
+  }, [originConfirmed]);
 
   const showToast = (ic: string, t: string, b: string) => {
     setToast({ ic, t, b });
@@ -82,6 +96,7 @@ export function App() {
       setUser(null);
       setActivePolyline("");
       setPeerLocation(null);
+      setOriginConfirmed(false);
       setSessionBanner(detail?.message || "Tu sesión expiró. Inicia sesión nuevamente.");
     };
 
@@ -89,29 +104,61 @@ export function App() {
     return () => window.removeEventListener("ruta:unauthorized", onUnauthorized);
   }, []);
 
+  const applyGpsReading = async (lat: number, lng: number, accuracyMeters: number | null) => {
+    setGpsStatus("locked");
+    setOriginConfirmed(true);
+    setOrigin({
+      lat,
+      lng,
+      label: `Ubicación GPS (${lat.toFixed(5)}, ${lng.toFixed(5)})`,
+      accuracyMeters,
+      source: "gps"
+    });
+    mapRef.current?.setView([lat, lng], 16);
+
+    const rev = await api.reverseGeocode(lat, lng).catch(() => null);
+    if (rev?.label) {
+      setOrigin((prev) =>
+        prev.source === "gps" && Math.abs(prev.lat - lat) < 1e-4 && Math.abs(prev.lng - lng) < 1e-4
+          ? { ...prev, label: rev.label }
+          : prev
+      );
+    }
+  };
+
   const locateGps = () => {
-    navigator.geolocation?.getCurrentPosition(
+    if (!navigator.geolocation) {
+      setGpsStatus("error");
+      if (!originConfirmedRef.current) {
+        setMapPickTarget("origin");
+      }
+      showToast(
+        "📍",
+        "GPS no disponible",
+        "Selecciona manualmente tu punto de partida en el mapa o buscador."
+      );
+      return;
+    }
+    setGpsStatus("locating");
+    navigator.geolocation.getCurrentPosition(
       (pos) => {
         const lat = pos.coords.latitude;
         const lng = pos.coords.longitude;
-        const acc = pos.coords.accuracy;
-        setOrigin({
-          lat,
-          lng,
-          label: `Ubicación GPS (${lat.toFixed(5)}, ${lng.toFixed(5)})`,
-          accuracyMeters: Number.isFinite(acc) ? acc : null
-        });
-        setOriginReady(true);
-        mapRef.current?.setView([lat, lng], 15);
+        const acc = Number.isFinite(pos.coords.accuracy) ? pos.coords.accuracy : null;
+        void applyGpsReading(lat, lng, acc);
       },
       () => {
+        setGpsStatus("error");
+        if (!originConfirmedRef.current) {
+          setMapPickTarget("origin");
+        }
         showToast(
           "📍",
-          "GPS no disponible",
-          "Selecciona manualmente tu punto de partida en el buscador o tocando el mapa."
+          "No se obtuvo señal GPS",
+          "Toca el mapa o usa el autocompletado para elegir tu origen manualmente."
         );
       },
-      { enableHighAccuracy: true, timeout: 8000, maximumAge: 15000 }
+      { enableHighAccuracy: true, timeout: 8500, maximumAge: 10000 }
     );
   };
 
@@ -136,15 +183,39 @@ export function App() {
 
     L.tileLayer(TILE_URL, { maxZoom: 19 }).addTo(map);
 
-    map.on("click", (e: any) => {
-      if (user?.role === "passenger") {
-        const lat = Number(e.latlng.lat);
-        const lng = Number(e.latlng.lng);
-        setDestination({
+    map.on("click", async (e: any) => {
+      if (user?.role !== "passenger") return;
+      const lat = Number(e.latlng.lat);
+      const lng = Number(e.latlng.lng);
+      const target = !originConfirmedRef.current ? "origin" : mapPickTargetRef.current;
+      const fallback = `Punto en mapa (${lat.toFixed(5)}, ${lng.toFixed(5)})`;
+
+      if (target === "origin") {
+        setOrigin({
           lat,
           lng,
-          label: `Punto seleccionado (${lat.toFixed(5)}, ${lng.toFixed(5)})`
+          label: fallback,
+          accuracyMeters: null,
+          source: "manual"
         });
+        setOriginConfirmed(true);
+        setMapPickTarget("destination");
+        const rev = await api.reverseGeocode(lat, lng).catch(() => null);
+        if (rev?.label) {
+          setOrigin((prev) =>
+            prev.source === "manual" && Math.abs(prev.lat - lat) < 1e-5
+              ? { ...prev, label: rev.label }
+              : prev
+          );
+        }
+      } else {
+        setDestination({ lat, lng, label: fallback, source: "manual" });
+        const rev = await api.reverseGeocode(lat, lng).catch(() => null);
+        if (rev?.label) {
+          setDestination((prev) =>
+            prev && Math.abs(prev.lat - lat) < 1e-5 ? { ...prev, label: rev.label } : prev
+          );
+        }
       }
     });
 
@@ -152,19 +223,18 @@ export function App() {
     locateGps();
 
     window.__onRutaNativeLocation = (lat: number, lng: number, accuracyMeters?: number) => {
-      setOrigin((prev) => ({
-        lat,
-        lng,
-        label:
-          prev.label === INITIAL_ORIGIN.label
-            ? `Ubicación GPS (${lat.toFixed(5)}, ${lng.toFixed(5)})`
-            : prev.label,
-        accuracyMeters:
-          typeof accuracyMeters === "number" && accuracyMeters > 0
-            ? accuracyMeters
-            : prev.accuracyMeters
-      }));
-      setOriginReady(true);
+      const acc =
+        typeof accuracyMeters === "number" && accuracyMeters > 0 ? accuracyMeters : null;
+      if (!originConfirmedRef.current) {
+        void applyGpsReading(lat, lng, acc);
+      } else {
+        setGpsStatus("locked");
+        setOrigin((prev) =>
+          prev.source === "gps"
+            ? { ...prev, lat, lng, accuracyMeters: acc ?? prev.accuracyMeters }
+            : prev
+        );
+      }
     };
 
     return () => {
@@ -181,14 +251,35 @@ export function App() {
 
     const lyr = layersRef.current;
     if (lyr.origin) map.removeLayer(lyr.origin);
-    lyr.origin = L.marker([origin.lat, origin.lng], {
-      icon: L.divIcon({
-        className: "",
-        html: '<div class="pinOrig"></div>',
-        iconSize: [20, 20],
-        iconAnchor: [10, 10]
-      })
-    }).addTo(map);
+    if (originConfirmed || user?.role === "driver") {
+      lyr.origin = L.marker([origin.lat, origin.lng], {
+        icon: L.divIcon({
+          className: "",
+          html: '<div class="pinOrig"></div>',
+          iconSize: [20, 20],
+          iconAnchor: [10, 10]
+        })
+      }).addTo(map);
+    }
+
+    if (lyr.accCircle) {
+      map.removeLayer(lyr.accCircle);
+      lyr.accCircle = null;
+    }
+    if (
+      originConfirmed &&
+      origin.source === "gps" &&
+      typeof origin.accuracyMeters === "number" &&
+      origin.accuracyMeters > 0
+    ) {
+      lyr.accCircle = L.circle([origin.lat, origin.lng], {
+        radius: origin.accuracyMeters,
+        color: "#10b981",
+        weight: 1,
+        fillColor: "#10b981",
+        fillOpacity: 0.12
+      }).addTo(map);
+    }
 
     if (lyr.dest) {
       map.removeLayer(lyr.dest);
@@ -244,8 +335,12 @@ export function App() {
     }
   }, [
     showMap,
+    user?.role,
+    originConfirmed,
     origin.lat,
     origin.lng,
+    origin.accuracyMeters,
+    origin.source,
     destination?.lat,
     destination?.lng,
     activePolyline,
@@ -257,9 +352,12 @@ export function App() {
     clearAccessToken();
     setUser(null);
     setDestination(null);
+    setOriginConfirmed(false);
     setActivePolyline("");
     setPeerLocation(null);
   };
+
+  const gpsChipInfo = classifyGpsAccuracy(origin.accuracyMeters);
 
   return (
     <div className="appPage">
@@ -340,10 +438,14 @@ export function App() {
           <div className="mapCard">
             <div ref={mapEl} className="mapCanvas" />
             {user.role === "passenger" && (
-              <div className="mapHintChip">Toca el mapa o busca tu destino</div>
+              <div className="mapHintChip">
+                {!originConfirmed || mapPickTarget === "origin"
+                  ? "Toca el mapa para fijar tu punto de partida"
+                  : "Toca el mapa para fijar tu destino"}
+              </div>
             )}
             <button type="button" className="mapGpsChip" onClick={locateGps}>
-              Mi GPS
+              {gpsChipInfo.metersRounded ? `Mi GPS (±${gpsChipInfo.metersRounded} m)` : "Mi GPS"}
             </button>
           </div>
 
@@ -351,10 +453,14 @@ export function App() {
             <PassengerView
               user={user}
               origin={origin}
-              originReady={originReady}
+              originConfirmed={originConfirmed}
+              gpsStatus={gpsStatus}
+              mapPickTarget={mapPickTarget}
+              onChangeMapPickTarget={setMapPickTarget}
               onSetOrigin={(pt) => {
                 setOrigin(pt);
-                setOriginReady(true);
+                setOriginConfirmed(true);
+                setMapPickTarget("destination");
                 mapRef.current?.setView([pt.lat, pt.lng], 16);
               }}
               onLocateGps={locateGps}
@@ -367,6 +473,7 @@ export function App() {
           ) : (
             <ProDriverView
               user={user}
+              driverGps={gpsStatus === "locked" ? { lat: origin.lat, lng: origin.lng } : null}
               onActivePolylineChange={setActivePolyline}
               onToast={showToast}
             />

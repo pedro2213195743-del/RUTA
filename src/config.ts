@@ -21,6 +21,9 @@ const Env = z
     CORS_ORIGINS: z.string().default("http://localhost:5173"),
     APP_PUBLIC_URL: z.string().url().default("http://localhost:3000"),
     GOOGLE_MAPS_API_KEY: z.string().optional(),
+    GOOGLE_PLACES_BASE_URL: z.string().url().default("https://places.googleapis.com"),
+    GOOGLE_ROUTES_BASE_URL: z.string().url().default("https://routes.googleapis.com"),
+    GOOGLE_GEOCODE_BASE_URL: z.string().url().default("https://maps.googleapis.com"),
     FIREBASE_SERVICE_ACCOUNT_JSON: z.string().optional(),
     PRIVACY_NOTICE_VERSION: z.string().default("2026-11-17")
   })
@@ -39,6 +42,17 @@ const Env = z
           code: "custom",
           path: ["CORS_ORIGINS"],
           message: "En producción todos los orígenes de CORS_ORIGINS deben utilizar HTTPS"
+        });
+      }
+      if (
+        cfg.GOOGLE_PLACES_BASE_URL !== "https://places.googleapis.com" ||
+        cfg.GOOGLE_ROUTES_BASE_URL !== "https://routes.googleapis.com" ||
+        cfg.GOOGLE_GEOCODE_BASE_URL !== "https://maps.googleapis.com"
+      ) {
+        ctx.addIssue({
+          code: "custom",
+          path: ["GOOGLE_PLACES_BASE_URL"],
+          message: "En producción los endpoints de Google Maps deben apuntar exclusivamente a googleapis.com"
         });
       }
     }

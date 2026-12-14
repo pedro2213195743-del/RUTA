@@ -2,8 +2,51 @@ export const APP_VERSION = "35.0.0";
 
 export const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
+// Punto inicial de operación: San Bernabé Temoxtitla, Ocoyucan, Puebla
+export const SAN_BERNABE_TEMOXTITLA_CENTER = {
+  latitude: 18.9692,
+  longitude: -98.2481
+};
+
 export function isUuid(value: unknown): value is string {
   return typeof value === "string" && UUID_REGEX.test(value);
+}
+
+/**
+ * Verifica que las coordenadas sean finitas y se ubiquen dentro del territorio nacional mexicano.
+ * Bloquea coordenadas nulas (0,0), NaN o fuera de rango antes de cotizar rutas.
+ */
+export function isValidMexicoCoordinate(latitude: number, longitude: number): boolean {
+  return (
+    Number.isFinite(latitude) &&
+    Number.isFinite(longitude) &&
+    latitude >= 14.0 &&
+    latitude <= 33.5 &&
+    longitude >= -118.6 &&
+    longitude <= -86.0
+  );
+}
+
+/**
+ * Distancia esférica aproximada en metros usada EXCLUSIVAMENTE para validar separación mínima
+ * entre origen y destino (>= 25 m). Jamás se usa para calcular tarifas de viajes.
+ */
+export function separationMetersBetweenPoints(
+  lat1: number,
+  lng1: number,
+  lat2: number,
+  lng2: number
+): number {
+  const toRad = (deg: number) => (deg * Math.PI) / 180;
+  const earthRadiusMeters = 6371000;
+  const dLat = toRad(lat2 - lat1);
+  const dLng = toRad(lng2 - lng1);
+  const sinLat = Math.sin(dLat / 2);
+  const sinLng = Math.sin(dLng / 2);
+  const h =
+    sinLat * sinLat +
+    Math.cos(toRad(lat1)) * Math.cos(toRad(lat2)) * sinLng * sinLng;
+  return Math.round(2 * earthRadiusMeters * Math.asin(Math.min(1, Math.sqrt(h))));
 }
 
 /**

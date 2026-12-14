@@ -85,13 +85,27 @@ export type PlaceCandidate = {
   name: string;
   address: string;
   location: { latitude: number; longitude: number };
+  types?: string[];
+};
+
+export type PlaceAutocompleteSuggestion = {
+  placeId: string;
+  mainText: string;
+  secondaryText: string;
+  fullText: string;
+  types: string[];
+  distanceMeters: number | null;
 };
 
 export type RouteQuoteOption = {
   quoteId: string;
+  routeIndex?: number;
+  routeLabels?: string[];
+  description?: string | null;
   distanceMeters: number;
   distanceKm: number;
-  duration: string;
+  duration: string | null;
+  durationSeconds?: number | null;
   encodedPolyline: string;
   priceMxn: number;
   expiresAt: string;
@@ -130,7 +144,6 @@ export function getActiveApiBase(): string {
     return "http://localhost:3000/api";
   }
 
-  // En despliegues bajo proxy inverso HTTPS del mismo dominio (ej. Nginx/Docker)
   return "/api";
 }
 
@@ -294,10 +307,42 @@ export const api = {
       false
     ),
 
-  searchPlaces: (query: string) =>
+  autocompletePlaces: (
+    input: string,
+    sessionToken?: string,
+    bias?: { latitude: number; longitude: number }
+  ) =>
+    request<{ suggestions: PlaceAutocompleteSuggestion[] }>("/places/autocomplete", {
+      method: "POST",
+      body: JSON.stringify({
+        input,
+        ...(sessionToken ? { sessionToken } : {}),
+        ...(bias ? { bias } : {})
+      })
+    }),
+
+  getPlaceDetails: (placeId: string, sessionToken?: string) =>
+    request<{ place: PlaceCandidate }>(
+      `/places/${encodeURIComponent(placeId)}${
+        sessionToken ? `?sessionToken=${encodeURIComponent(sessionToken)}` : ""
+      }`
+    ),
+
+  searchPlaces: (query: string, bias?: { latitude: number; longitude: number }) =>
     request<{ places: PlaceCandidate[] }>("/places/search", {
       method: "POST",
-      body: JSON.stringify({ query })
+      body: JSON.stringify({ query, ...(bias ? { bias } : {}) })
+    }),
+
+  reverseGeocode: (latitude: number, longitude: number) =>
+    request<{
+      label: string;
+      formattedAddress: string;
+      location: { latitude: number; longitude: number };
+      source: string;
+    }>("/places/reverse", {
+      method: "POST",
+      body: JSON.stringify({ latitude, longitude })
     }),
 
   quoteRoute: (payload: {
@@ -315,8 +360,16 @@ export const api = {
     request<{
       id: string;
       status: string;
+      origin_label: string;
+      destination_label: string;
+      origin_lat: number;
+      origin_lng: number;
+      destination_lat: number;
+      destination_lng: number;
+      route_polyline: string;
       route_meters: number;
       quoted_price_mxn: string;
+      passenger_count: number;
     }>("/rides", {
       method: "POST",
       body: JSON.stringify({ quoteId, passengerCount })
@@ -330,10 +383,10 @@ export const api = {
       status: string;
       origin_label: string;
       destination_label: string;
-      origin_lat?: number;
-      origin_lng?: number;
-      destination_lat?: number;
-      destination_lng?: number;
+      origin_lat: number;
+      origin_lng: number;
+      destination_lat: number;
+      destination_lng: number;
       route_meters: number;
       route_polyline?: string;
       quoted_price_mxn: string;

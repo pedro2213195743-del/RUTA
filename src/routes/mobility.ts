@@ -3,79 +3,349 @@ import { Router } from "express";
 import { z } from "zod";
 import { pool } from "../db.js";
 import { env } from "../config.js";
-import { priceForMeters } from "../domain.js";
+import {
+  SAN_BERNABE_TEMOXTITLA_CENTER,
+  isValidMexicoCoordinate,
+  priceForMeters,
+  separationMetersBetweenPoints
+} from "../domain.js";
 import { asyncHandler, requireUuidParams } from "../http.js";
+import { logger } from "../logger.js";
 import { notifyUser } from "../notifications.js";
 
 export const mobility = Router();
 
 const GOOGLE_TIMEOUT_MS = 10_000;
-const point = z.object({
-  latitude: z.number().min(-90).max(90),
-  longitude: z.number().min(-180).max(180)
-});
+const PUEBLA_TLAXCALA_BIAS_RADIUS_METERS = 45_000.0;
+
+const mexicoPointSchema = z
+  .object({
+    latitude: z.number().finite(),
+    longitude: z.number().finite()
+  })
+  .refine((pt) => isValidMexicoCoordinate(pt.latitude, pt.longitude), {
+    message: "Las coordenadas deben ser válidas y ubicarse dentro de México"
+  });
+
 const quoteSchema = z.object({
-  origin: point,
-  destination: point,
+  origin: mexicoPointSchema,
+  destination: mexicoPointSchema,
   originLabel: z.string().trim().min(2).max(250),
   destinationLabel: z.string().trim().min(2).max(250)
 });
 
-async function googleFetch(url: string, body: unknown, fieldMask: string) {
-  if (!env.GOOGLE_MAPS_API_KEY) throw new Error("GOOGLE_MAPS_API_KEY_NOT_CONFIGURED");
+function resolveBiasCenter(bias?: { latitude: number; longitude: number }) {
+  if (bias && isValidMexicoCoordinate(bias.latitude, bias.longitude)) {
+    return { latitude: bias.latitude, longitude: bias.longitude };
+  }
+  return SAN_BERNABE_TEMOXTITLA_CENTER;
+}
+
+function parseDurationSeconds(rawDuration: unknown): number | null {
+  if (typeof rawDuration !== "string") return null;
+  const match = /^(\d+(?:\.\d+)?)s$/.exec(rawDuration.trim());
+  if (!match) return null;
+  const secs = Math.round(Number(match[1]));
+  return Number.isFinite(secs) && secs >= 0 ? secs : null;
+}
+
+async function googleFetch(
+  url: string,
+  options: { method?: "GET" | "POST"; body?: unknown; fieldMask?: string } = {}
+) {
+  if (!env.GOOGLE_MAPS_API_KEY || !env.GOOGLE_MAPS_API_KEY.trim()) {
+    throw new Error("GOOGLE_MAPS_API_KEY_NOT_CONFIGURED");
+  }
+  const method = options.method || "POST";
+  const headers: Record<string, string> = {
+    "X-Goog-Api-Key": env.GOOGLE_MAPS_API_KEY.trim()
+  };
+  if (options.fieldMask) {
+    headers["X-Goog-FieldMask"] = options.fieldMask;
+  }
+  if (method === "POST") {
+    headers["Content-Type"] = "application/json";
+  }
   const response = await fetch(url, {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      "X-Goog-Api-Key": env.GOOGLE_MAPS_API_KEY,
-      "X-Goog-FieldMask": fieldMask
-    },
-    body: JSON.stringify(body),
+    method,
+    headers,
+    body: method === "POST" ? JSON.stringify(options.body ?? {}) : undefined,
     signal: AbortSignal.timeout(GOOGLE_TIMEOUT_MS)
   });
   const data = (await response.json().catch(() => ({}))) as any;
   if (!response.ok) {
-    throw new Error(data?.error?.message || "Google Maps no pudo procesar la solicitud");
+    throw new Error(data?.error?.message || "Google Maps Platform rechazó la consulta");
   }
   return data;
 }
 
+// 1. Google Places API (New) — Autocompletado de direcciones, calles con número y establecimientos
+const autocompleteSchema = z.object({
+  input: z.string().trim().min(2).max(180),
+  sessionToken: z.string().uuid().optional(),
+  bias: mexicoPointSchema.optional()
+});
+
 mobility.post(
-  "/places/search",
+  "/places/autocomplete",
   asyncHandler(async (req, res) => {
-    const q = z.object({ query: z.string().trim().min(2).max(180) }).safeParse(req.body);
-    if (!q.success) return res.status(400).json({ error: "Escribe un destino válido" });
+    const parsed = autocompleteSchema.safeParse(req.body);
+    if (!parsed.success) {
+      return res.status(400).json({ error: "Ingresa al menos 2 caracteres para autocompletar." });
+    }
+    const center = resolveBiasCenter(parsed.data.bias);
     try {
-      const data = await googleFetch(
-        "https://places.googleapis.com/v1/places:searchText",
-        { textQuery: q.data.query, languageCode: "es", regionCode: "MX" },
-        "places.id,places.displayName,places.formattedAddress,places.location,places.types"
-      );
-      return res.json({
-        places: (data.places || [])
-          .filter(
-            (p: any) =>
-              Number.isFinite(p.location?.latitude) && Number.isFinite(p.location?.longitude)
-          )
-          .map((p: any) => ({
-            placeId: p.id,
-            name: p.displayName?.text || "",
-            address: p.formattedAddress || "",
-            location: p.location,
-            types: p.types || []
-          }))
+      const base = env.GOOGLE_PLACES_BASE_URL.replace(/\/$/, "");
+      const payload: Record<string, unknown> = {
+        input: parsed.data.input,
+        languageCode: "es",
+        regionCode: "MX",
+        includedRegionCodes: ["mx"],
+        locationBias: {
+          circle: {
+            center,
+            radius: PUEBLA_TLAXCALA_BIAS_RADIUS_METERS
+          }
+        }
+      };
+      if (parsed.data.sessionToken) {
+        payload.sessionToken = parsed.data.sessionToken;
+      }
+
+      const data = await googleFetch(`${base}/v1/places:autocomplete`, {
+        method: "POST",
+        body: payload,
+        fieldMask:
+          "suggestions.placePrediction.placeId,suggestions.placePrediction.text,suggestions.placePrediction.structuredFormat,suggestions.placePrediction.types,suggestions.placePrediction.distanceMeters"
       });
+
+      const suggestions = (data.suggestions || [])
+        .map((item: any) => item?.placePrediction)
+        .filter((pred: any) => typeof pred?.placeId === "string" && pred.placeId.length >= 4)
+        .map((pred: any) => {
+          const mainText =
+            pred.structuredFormat?.mainText?.text ||
+            pred.text?.text?.split(",")[0]?.trim() ||
+            "Ubicación";
+          const secondaryText =
+            pred.structuredFormat?.secondaryText?.text ||
+            pred.text?.text ||
+            "";
+          const fullText =
+            pred.text?.text ||
+            [mainText, secondaryText].filter(Boolean).join(", ");
+          return {
+            placeId: pred.placeId,
+            mainText,
+            secondaryText,
+            fullText,
+            types: Array.isArray(pred.types) ? pred.types : [],
+            distanceMeters:
+              typeof pred.distanceMeters === "number" ? pred.distanceMeters : null
+          };
+        });
+
+      return res.json({ suggestions });
     } catch (e: any) {
       const missingKey = e?.message === "GOOGLE_MAPS_API_KEY_NOT_CONFIGURED";
+      if (!missingKey) {
+        logger.error("google_places_autocomplete_failed", { err: e });
+      }
       return res.status(missingKey ? 503 : 502).json({
         error: missingKey
-          ? "Falta configurar Google Maps Platform."
-          : "No se pudo buscar el destino."
+          ? "Falta configurar GOOGLE_MAPS_API_KEY en el servidor."
+          : "No fue posible obtener sugerencias de direcciones."
       });
     }
   })
 );
 
+// 2. Google Places API (New) — Selección precisa de ubicación por placeId (coordenadas exactas de calle/número o comercio)
+mobility.get(
+  "/places/:placeId",
+  asyncHandler(async (req, res) => {
+    const placeId = String(req.params.placeId || "").trim();
+    if (!/^[A-Za-z0-9_-]{4,240}$/.test(placeId)) {
+      return res.status(400).json({ error: "Identificador de lugar inválido." });
+    }
+    const sessionToken =
+      typeof req.query.sessionToken === "string" &&
+      /^[0-9a-f-]{36}$/i.test(req.query.sessionToken)
+        ? req.query.sessionToken
+        : "";
+
+    try {
+      const base = env.GOOGLE_PLACES_BASE_URL.replace(/\/$/, "");
+      const qs = new URLSearchParams({
+        languageCode: "es",
+        regionCode: "MX"
+      });
+      if (sessionToken) qs.set("sessionToken", sessionToken);
+
+      const data = await googleFetch(
+        `${base}/v1/places/${encodeURIComponent(placeId)}?${qs.toString()}`,
+        {
+          method: "GET",
+          fieldMask:
+            "id,displayName,formattedAddress,shortFormattedAddress,location,types"
+        }
+      );
+
+      const lat = data?.location?.latitude;
+      const lng = data?.location?.longitude;
+      if (!isValidMexicoCoordinate(lat, lng)) {
+        return res.status(422).json({
+          error: "La ubicación seleccionada no cuenta con coordenadas válidas en México."
+        });
+      }
+
+      const name = data.displayName?.text || data.shortFormattedAddress || data.formattedAddress || "";
+      const address = data.formattedAddress || data.shortFormattedAddress || name;
+
+      return res.json({
+        place: {
+          placeId: data.id || placeId,
+          name,
+          address,
+          location: { latitude: lat, longitude: lng },
+          types: Array.isArray(data.types) ? data.types : []
+        }
+      });
+    } catch (e: any) {
+      const missingKey = e?.message === "GOOGLE_MAPS_API_KEY_NOT_CONFIGURED";
+      if (!missingKey) {
+        logger.error("google_place_details_failed", { err: e });
+      }
+      return res.status(missingKey ? 503 : 502).json({
+        error: missingKey
+          ? "Falta configurar GOOGLE_MAPS_API_KEY en el servidor."
+          : "No se pudieron obtener las coordenadas exactas del lugar."
+      });
+    }
+  })
+);
+
+// 3. Google Places API (New) — Búsqueda directa de establecimientos y calle + número
+const searchPlacesSchema = z.object({
+  query: z.string().trim().min(2).max(180),
+  bias: mexicoPointSchema.optional()
+});
+
+mobility.post(
+  "/places/search",
+  asyncHandler(async (req, res) => {
+    const q = searchPlacesSchema.safeParse(req.body);
+    if (!q.success) return res.status(400).json({ error: "Escribe una calle, número o establecimiento válido." });
+    const center = resolveBiasCenter(q.data.bias);
+    try {
+      const base = env.GOOGLE_PLACES_BASE_URL.replace(/\/$/, "");
+      const data = await googleFetch(`${base}/v1/places:searchText`, {
+        method: "POST",
+        body: {
+          textQuery: q.data.query,
+          languageCode: "es",
+          regionCode: "MX",
+          locationBias: {
+            circle: {
+              center,
+              radius: PUEBLA_TLAXCALA_BIAS_RADIUS_METERS
+            }
+          }
+        },
+        fieldMask:
+          "places.id,places.displayName,places.formattedAddress,places.shortFormattedAddress,places.location,places.types"
+      });
+      return res.json({
+        places: (data.places || [])
+          .filter((p: any) =>
+            isValidMexicoCoordinate(p.location?.latitude, p.location?.longitude)
+          )
+          .map((p: any) => ({
+            placeId: p.id,
+            name: p.displayName?.text || p.shortFormattedAddress || p.formattedAddress || "",
+            address: p.formattedAddress || p.shortFormattedAddress || "",
+            location: {
+              latitude: p.location.latitude,
+              longitude: p.location.longitude
+            },
+            types: p.types || []
+          }))
+      });
+    } catch (e: any) {
+      const missingKey = e?.message === "GOOGLE_MAPS_API_KEY_NOT_CONFIGURED";
+      if (!missingKey) {
+        logger.error("google_places_search_failed", { err: e });
+      }
+      return res.status(missingKey ? 503 : 502).json({
+        error: missingKey
+          ? "Falta configurar GOOGLE_MAPS_API_KEY en el servidor."
+          : "No se pudo buscar la dirección o establecimiento."
+      });
+    }
+  })
+);
+
+// 4. Geocodificación inversa para ubicación GPS y selección manual en mapa
+mobility.post(
+  "/places/reverse",
+  asyncHandler(async (req, res) => {
+    const parsed = mexicoPointSchema.safeParse(req.body);
+    if (!parsed.success) {
+      return res.status(400).json({ error: "Coordenadas fuera de cobertura en México." });
+    }
+    const { latitude, longitude } = parsed.data;
+    const fallbackLabel = `Ubicación seleccionada (${latitude.toFixed(5)}, ${longitude.toFixed(5)})`;
+
+    if (!env.GOOGLE_MAPS_API_KEY || !env.GOOGLE_MAPS_API_KEY.trim()) {
+      return res.json({
+        label: fallbackLabel,
+        formattedAddress: fallbackLabel,
+        location: { latitude, longitude },
+        source: "coordinates"
+      });
+    }
+
+    try {
+      const base = env.GOOGLE_GEOCODE_BASE_URL.replace(/\/$/, "");
+      const qs = new URLSearchParams({
+        latlng: `${latitude},${longitude}`,
+        language: "es",
+        region: "mx",
+        key: env.GOOGLE_MAPS_API_KEY.trim()
+      });
+      const response = await fetch(`${base}/maps/api/geocode/json?${qs.toString()}`, {
+        method: "GET",
+        signal: AbortSignal.timeout(GOOGLE_TIMEOUT_MS)
+      });
+      const data = (await response.json().catch(() => ({}))) as any;
+      const first = Array.isArray(data?.results) ? data.results[0] : null;
+      const formatted = typeof first?.formatted_address === "string" ? first.formatted_address.trim() : "";
+      if (response.ok && formatted) {
+        return res.json({
+          label: formatted,
+          formattedAddress: formatted,
+          location: { latitude, longitude },
+          source: "google_geocoding"
+        });
+      }
+      return res.json({
+        label: fallbackLabel,
+        formattedAddress: fallbackLabel,
+        location: { latitude, longitude },
+        source: "coordinates"
+      });
+    } catch {
+      return res.json({
+        label: fallbackLabel,
+        formattedAddress: fallbackLabel,
+        location: { latitude, longitude },
+        source: "coordinates"
+      });
+    }
+  })
+);
+
+// 5. Google Routes API — Distancia real en metros por carretera, tiempo, rutas alternativas y validación estricta
 mobility.post(
   "/routes/quote",
   asyncHandler(async (req, res) => {
@@ -83,11 +353,29 @@ mobility.post(
       return res.status(403).json({ error: "Solo una cuenta de pasajero puede cotizar viajes." });
     }
     const parsed = quoteSchema.safeParse(req.body);
-    if (!parsed.success) return res.status(400).json({ error: "Origen o destino inválido" });
+    if (!parsed.success) {
+      return res.status(400).json({
+        error: parsed.error.issues[0]?.message || "Selecciona un origen y destino válidos en México."
+      });
+    }
+
+    const separationMeters = separationMetersBetweenPoints(
+      parsed.data.origin.latitude,
+      parsed.data.origin.longitude,
+      parsed.data.destination.latitude,
+      parsed.data.destination.longitude
+    );
+    if (separationMeters < 25) {
+      return res.status(400).json({
+        error: "El punto de partida y el destino son demasiado cercanos (mínimo 25 metros)."
+      });
+    }
+
     try {
-      const data = await googleFetch(
-        "https://routes.googleapis.com/directions/v2:computeRoutes",
-        {
+      const base = env.GOOGLE_ROUTES_BASE_URL.replace(/\/$/, "");
+      const data = await googleFetch(`${base}/directions/v2:computeRoutes`, {
+        method: "POST",
+        body: {
           origin: {
             location: {
               latLng: {
@@ -110,19 +398,24 @@ mobility.post(
           languageCode: "es",
           units: "METRIC"
         },
-        "routes.distanceMeters,routes.duration,routes.polyline.encodedPolyline,routes.routeLabels"
-      );
+        fieldMask:
+          "routes.distanceMeters,routes.duration,routes.polyline.encodedPolyline,routes.routeLabels,routes.description"
+      });
+
       const validRoutes = (data.routes || []).filter(
         (r: any) =>
           Number.isInteger(r.distanceMeters) &&
           r.distanceMeters > 0 &&
-          r.polyline?.encodedPolyline
+          typeof r.polyline?.encodedPolyline === "string" &&
+          r.polyline.encodedPolyline.trim().length > 0
       );
       if (!validRoutes.length) {
-        return res
-          .status(422)
-          .json({ error: "Google Maps no devolvió una ruta válida. No se generó tarifa." });
+        return res.status(422).json({
+          error:
+            "Google Routes no devolvió una ruta válida por carretera entre origen y destino. No se generó cotización."
+        });
       }
+
       const routes = [];
       for (let index = 0; index < validRoutes.length; index++) {
         const r = validRoutes[index];
@@ -149,9 +442,12 @@ mobility.post(
           quoteId: saved.rows[0].id,
           expiresAt: saved.rows[0].expires_at,
           routeIndex: index,
+          routeLabels: Array.isArray(r.routeLabels) ? r.routeLabels : [],
+          description: typeof r.description === "string" ? r.description : null,
           distanceMeters: r.distanceMeters,
           distanceKm: r.distanceMeters / 1000,
-          duration: r.duration,
+          duration: r.duration || null,
+          durationSeconds: parseDurationSeconds(r.duration),
           encodedPolyline: r.polyline.encodedPolyline,
           priceMxn: quotedPrice,
           tariffMxnPerKm: 15
@@ -165,10 +461,13 @@ mobility.post(
       });
     } catch (e: any) {
       const missingKey = e?.message === "GOOGLE_MAPS_API_KEY_NOT_CONFIGURED";
+      if (!missingKey) {
+        logger.error("google_routes_quote_failed", { err: e });
+      }
       return res.status(missingKey ? 503 : 502).json({
         error: missingKey
-          ? "Falta configurar Google Maps Platform."
-          : "No se pudo calcular la ruta."
+          ? "Falta configurar GOOGLE_MAPS_API_KEY en el servidor."
+          : "No se pudo calcular la ruta real por carretera."
       });
     }
   })
@@ -183,7 +482,7 @@ async function notifyUserSafely(
   try {
     await notifyUser(userId, title, body, data);
   } catch (error) {
-    console.error("RUTA ride notification failed", { userId, event: data.event, error });
+    logger.error("ride_notification_failed", { err: error, event: data.event });
   }
 }
 
@@ -199,7 +498,7 @@ async function notifyRidePassengerSafely(
       await notifyUserSafely(passenger.rows[0].passenger_id, title, body, { rideId, event });
     }
   } catch (error) {
-    console.error("RUTA passenger notification lookup failed", { rideId, event, error });
+    logger.error("passenger_notification_lookup_failed", { err: error, rideId, event });
   }
 }
 
@@ -210,7 +509,7 @@ async function notifyDrivers(title: string, body: string, data: Record<string, s
     );
     await Promise.all(drivers.rows.map((r: any) => notifyUser(r.user_id, title, body, data)));
   } catch (error) {
-    console.error("RUTA driver broadcast failed", error);
+    logger.error("driver_broadcast_failed", { err: error });
   }
 }
 
@@ -266,7 +565,7 @@ mobility.post(
         `INSERT INTO rides(passenger_id, origin_label, destination_label, origin_lat, origin_lng,
            destination_lat, destination_lng, route_polyline, route_meters, quoted_price_mxn, passenger_count)
          VALUES($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
-         RETURNING id, status, route_meters, quoted_price_mxn, quoted_at`,
+         RETURNING id, status, origin_label, destination_label, origin_lat, origin_lng, destination_lat, destination_lng, route_polyline, route_meters, quoted_price_mxn, passenger_count, quoted_at`,
         [
           req.auth!.userId,
           q.origin_label,
@@ -310,7 +609,9 @@ mobility.get(
       return res.status(403).json({ error: "Solo el pasajero puede consultar su viaje activo." });
     }
     const result = await pool.query(
-      `SELECT r.id, r.status, r.origin_label, r.destination_label, r.route_meters, r.route_polyline,
+      `SELECT r.id, r.status, r.origin_label, r.destination_label,
+         r.origin_lat, r.origin_lng, r.destination_lat, r.destination_lng,
+         r.route_meters, r.route_polyline,
          r.quoted_price_mxn, r.passenger_count, r.created_at, r.accepted_at, r.started_at,
          r.completed_at, r.driver_arrived_at
        FROM rides r
@@ -348,7 +649,8 @@ mobility.get(
         .json({ error: "Tu expediente aún no está autorizado para consultar o recibir viajes." });
     }
     const result = await pool.query(
-      `SELECT id, origin_label, destination_label, route_meters, quoted_price_mxn, passenger_count, created_at
+      `SELECT id, origin_label, destination_label, origin_lat, origin_lng, destination_lat, destination_lng,
+         route_meters, route_polyline, quoted_price_mxn, passenger_count, created_at
        FROM rides WHERE status='available' ORDER BY created_at ASC LIMIT 100`
     );
     res.setHeader("Cache-Control", "no-store");
@@ -370,7 +672,9 @@ mobility.get(
       return res.status(403).json({ error: "Tu expediente aún no está autorizado." });
     }
     const result = await pool.query(
-      `SELECT r.id, r.status, r.origin_label, r.destination_label, r.route_meters, r.quoted_price_mxn,
+      `SELECT r.id, r.status, r.origin_label, r.destination_label,
+         r.origin_lat, r.origin_lng, r.destination_lat, r.destination_lng,
+         r.route_meters, r.route_polyline, r.quoted_price_mxn,
          r.passenger_count, r.created_at, r.accepted_at, r.started_at, r.driver_arrived_at, r.completed_at
        FROM rides r
        WHERE r.driver_id=$1 AND (
@@ -423,7 +727,7 @@ mobility.post(
         `UPDATE rides
          SET status='accepted', driver_id=$2, accepted_at=NOW(), updated_at=NOW()
          WHERE id=$1 AND status='available'
-         RETURNING id, origin_label, destination_label, route_meters, quoted_price_mxn, passenger_count, accepted_at`,
+         RETURNING id, status, origin_label, destination_label, origin_lat, origin_lng, destination_lat, destination_lng, route_polyline, route_meters, quoted_price_mxn, passenger_count, accepted_at`,
         [req.params.id, req.auth!.userId]
       );
       if (!accepted.rowCount) {
@@ -560,7 +864,9 @@ mobility.get(
       return res.status(403).json({ error: "Solo el pasajero puede consultar este viaje." });
     }
     const result = await pool.query(
-      `SELECT id, status, origin_label, destination_label, route_meters, route_polyline,
+      `SELECT id, status, origin_label, destination_label,
+         origin_lat, origin_lng, destination_lat, destination_lng,
+         route_meters, route_polyline,
          quoted_price_mxn, passenger_count, created_at, accepted_at, started_at, completed_at, driver_arrived_at
        FROM rides WHERE id=$1 AND passenger_id=$2`,
       [req.params.id, req.auth!.userId]
@@ -766,7 +1072,7 @@ mobility.post(
         .status(403)
         .json({ error: "Solo el conductor asignado puede compartir la ubicación de la unidad." });
     }
-    const coords = point.safeParse(req.body);
+    const coords = mexicoPointSchema.safeParse(req.body);
     if (!coords.success) return res.status(400).json({ error: "Coordenadas inválidas" });
     const client = await pool.connect();
     try {

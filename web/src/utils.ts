@@ -20,6 +20,118 @@ export function formatDurationLabel(duration?: string | null): string {
   return rem > 0 ? `${hours} h ${rem} min` : `${hours} h`;
 }
 
+export function classifyGpsAccuracy(accuracyMeters?: number | null): {
+  tier: "high" | "medium" | "low" | "unknown";
+  metersRounded: number | null;
+  label: string;
+} {
+  if (typeof accuracyMeters !== "number" || !Number.isFinite(accuracyMeters) || accuracyMeters <= 0) {
+    return {
+      tier: "unknown",
+      metersRounded: null,
+      label: "Sin lectura de precisión GPS"
+    };
+  }
+  const rounded = Math.max(1, Math.round(accuracyMeters));
+  if (rounded <= 20) {
+    return {
+      tier: "high",
+      metersRounded: rounded,
+      label: `Precisión GPS alta (±${rounded} m)`
+    };
+  }
+  if (rounded <= 65) {
+    return {
+      tier: "medium",
+      metersRounded: rounded,
+      label: `Precisión GPS media (±${rounded} m)`
+    };
+  }
+  return {
+    tier: "low",
+    metersRounded: rounded,
+    label: `Precisión GPS baja (±${rounded} m) · Puedes ajustar manualmente`
+  };
+}
+
+export function createPlacesSessionToken(): string {
+  if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
+    return crypto.randomUUID();
+  }
+  return "xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx".replace(/[xy]/g, (c) => {
+    const r = (Math.random() * 16) | 0;
+    const v = c === "x" ? r : (r & 0x3) | 0x8;
+    return v.toString(16);
+  });
+}
+
+function isFiniteCoord(lat?: number | null, lng?: number | null): boolean {
+  return (
+    typeof lat === "number" &&
+    typeof lng === "number" &&
+    Number.isFinite(lat) &&
+    Number.isFinite(lng) &&
+    lat >= -90 &&
+    lat <= 90 &&
+    lng >= -180 &&
+    lng <= 180
+  );
+}
+
+/**
+ * Construye URL oficial de navegación Google Maps transfiriendo coordenadas exactas
+ * de origen y destino (sin depender de nombres ambiguos).
+ */
+export function buildGoogleMapsNavigationUrl(params: {
+  destinationLat?: number | null;
+  destinationLng?: number | null;
+  destinationLabel?: string;
+  originLat?: number | null;
+  originLng?: number | null;
+}): string {
+  const qs = new URLSearchParams({ api: "1", travelmode: "driving" });
+  if (isFiniteCoord(params.originLat, params.originLng)) {
+    qs.set("origin", `${params.originLat!.toFixed(6)},${params.originLng!.toFixed(6)}`);
+  }
+  if (isFiniteCoord(params.destinationLat, params.destinationLng)) {
+    qs.set(
+      "destination",
+      `${params.destinationLat!.toFixed(6)},${params.destinationLng!.toFixed(6)}`
+    );
+  } else {
+    qs.set("destination", params.destinationLabel || "San Bernabé Temoxtitla, Puebla");
+  }
+  return `https://www.google.com/maps/dir/?${qs.toString()}`;
+}
+
+/**
+ * Construye URL oficial de navegación Waze transfiriendo coordenadas exactas
+ * de destino (ll) y punto de origen (from) cuando están disponibles.
+ */
+export function buildWazeNavigationUrl(params: {
+  destinationLat?: number | null;
+  destinationLng?: number | null;
+  destinationLabel?: string;
+  originLat?: number | null;
+  originLng?: number | null;
+}): string {
+  const parts: string[] = [];
+  if (isFiniteCoord(params.destinationLat, params.destinationLng)) {
+    parts.push(
+      `ll=${encodeURIComponent(`${params.destinationLat!.toFixed(6)},${params.destinationLng!.toFixed(6)}`)}`
+    );
+  } else {
+    parts.push(`q=${encodeURIComponent(params.destinationLabel || "San Bernabé Temoxtitla, Puebla")}`);
+  }
+  if (isFiniteCoord(params.originLat, params.originLng)) {
+    parts.push(
+      `from=${encodeURIComponent(`${params.originLat!.toFixed(6)},${params.originLng!.toFixed(6)}`)}`
+    );
+  }
+  parts.push("navigate=yes");
+  return `https://waze.com/ul?${parts.join("&")}`;
+}
+
 export function decodePolyline(encoded: string): Array<[number, number]> {
   if (!encoded) return [];
   const points: Array<[number, number]> = [];

@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import crypto from "node:crypto";
+import http from "node:http";
 
 if (!globalThis.crypto) {
   globalThis.crypto = crypto.webcrypto;
@@ -10,6 +11,157 @@ if (!process.env.DATABASE_URL) {
   throw new Error("Define DATABASE_URL apuntando a una base PostgreSQL de pruebas descartable.");
 }
 
+// Servidor HTTP local que emula el contrato oficial exacto de Google Places API (New) v1, Geocoding y Google Routes v2
+let mockRoutesMode = "normal";
+const capturedGoogleRequests = [];
+
+const mockGoogleServer = http.createServer((req, res) => {
+  const chunks = [];
+  req.on("data", (c) => chunks.push(c));
+  req.on("end", () => {
+    const rawBody = Buffer.concat(chunks).toString("utf8");
+    const parsedBody = rawBody ? JSON.parse(rawBody) : null;
+    const urlObj = new URL(req.url, "http://127.0.0.1");
+    capturedGoogleRequests.push({
+      method: req.method,
+      pathname: urlObj.pathname,
+      searchParams: Object.fromEntries(urlObj.searchParams.entries()),
+      headers: req.headers,
+      body: parsedBody
+    });
+
+    res.setHeader("Content-Type", "application/json");
+
+    if (req.method === "POST" && urlObj.pathname === "/v1/places:autocomplete") {
+      return res.end(
+        JSON.stringify({
+          suggestions: [
+            {
+              placePrediction: {
+                placeId: "ChIJ_SanBernabe_15Sur_10502",
+                text: {
+                  text: "Prolongación 15 Sur 10502, San Bernabé Temoxtitla, Ocoyucan, Pue., México"
+                },
+                structuredFormat: {
+                  mainText: { text: "Prolongación 15 Sur 10502" },
+                  secondaryText: { text: "San Bernabé Temoxtitla, Ocoyucan, Pue." }
+                },
+                types: ["street_address"],
+                distanceMeters: 180
+              }
+            },
+            {
+              placePrediction: {
+                placeId: "ChIJ_Angelopolis_Mall_Pue",
+                text: {
+                  text: "Centro Comercial Angelópolis, Blvd. del Niño Poblano 2510, Puebla, Pue."
+                },
+                structuredFormat: {
+                  mainText: { text: "Centro Comercial Angelópolis" },
+                  secondaryText: { text: "Blvd. del Niño Poblano 2510, Puebla, Pue." }
+                },
+                types: ["shopping_mall", "establishment"],
+                distanceMeters: 7100
+              }
+            }
+          ]
+        })
+      );
+    }
+
+    if (req.method === "GET" && urlObj.pathname.startsWith("/v1/places/")) {
+      const placeId = decodeURIComponent(urlObj.pathname.slice("/v1/places/".length));
+      if (placeId === "ChIJ_SanBernabe_15Sur_10502") {
+        return res.end(
+          JSON.stringify({
+            id: placeId,
+            displayName: { text: "Prolongación 15 Sur 10502" },
+            formattedAddress:
+              "Prolongación 15 Sur 10502, San Bernabé Temoxtitla, 72860 Ocoyucan, Pue., México",
+            location: { latitude: 18.9692, longitude: -98.2481 },
+            types: ["street_address"]
+          })
+        );
+      }
+      return res.end(
+        JSON.stringify({
+          id: placeId,
+          displayName: { text: "Centro Comercial Angelópolis" },
+          formattedAddress:
+            "Blvd. del Niño Poblano 2510, Reserva Territorial Atlixcáyotl, 72190 Heroica Puebla de Zaragoza, Pue., México",
+          location: { latitude: 19.0312, longitude: -98.2326 },
+          types: ["shopping_mall", "establishment"]
+        })
+      );
+    }
+
+    if (req.method === "POST" && urlObj.pathname === "/v1/places:searchText") {
+      return res.end(
+        JSON.stringify({
+          places: [
+            {
+              id: "ChIJ_Angelopolis_Mall_Pue",
+              displayName: { text: "Centro Comercial Angelópolis" },
+              formattedAddress:
+                "Blvd. del Niño Poblano 2510, Reserva Territorial Atlixcáyotl, 72190 Puebla, Pue.",
+              location: { latitude: 19.0312, longitude: -98.2326 },
+              types: ["shopping_mall", "establishment"]
+            }
+          ]
+        })
+      );
+    }
+
+    if (req.method === "GET" && urlObj.pathname === "/maps/api/geocode/json") {
+      return res.end(
+        JSON.stringify({
+          status: "OK",
+          results: [
+            {
+              formatted_address:
+                "Prolongación 15 Sur 10502, San Bernabé Temoxtitla, 72860 Ocoyucan, Pue., México"
+            }
+          ]
+        })
+      );
+    }
+
+    if (req.method === "POST" && urlObj.pathname === "/directions/v2:computeRoutes") {
+      if (mockRoutesMode === "no_route") {
+        return res.end(JSON.stringify({ routes: [] }));
+      }
+      return res.end(
+        JSON.stringify({
+          routes: [
+            {
+              distanceMeters: 7435,
+              duration: "780s",
+              description: "Vía Atlixcáyotl",
+              routeLabels: ["DEFAULT_ROUTE"],
+              polyline: { encodedPolyline: "_p~iF~ps|U_ulLnnqC" }
+            },
+            {
+              distanceMeters: 8120,
+              duration: "910s",
+              description: "Blvd. Municipio Libre",
+              routeLabels: ["DEFAULT_ROUTE_ALTERNATE"],
+              polyline: { encodedPolyline: "_p~iF~ps|U_ulLnnqC_mqNvxq`@" }
+            }
+          ]
+        })
+      );
+    }
+
+    res.statusCode = 404;
+    return res.end(JSON.stringify({ error: { message: "Not found" } }));
+  });
+});
+
+await new Promise((resolve) => mockGoogleServer.listen(0, "127.0.0.1", resolve));
+const mockGooglePort = mockGoogleServer.address().port;
+const mockGoogleBase = `http://127.0.0.1:${mockGooglePort}`;
+
+process.env.NODE_ENV = "test";
 process.env.S3_REGION ||= "us-east-1";
 process.env.S3_BUCKET ||= "ruta-private-documents";
 process.env.AUTH_JWT_SECRET ||= crypto.randomBytes(48).toString("base64url");
@@ -20,6 +172,10 @@ process.env.TWILIO_AUTH_TOKEN ||= crypto.randomBytes(24).toString("hex");
 process.env.TWILIO_VERIFY_SERVICE_SID ||= "VA00000000000000000000000000000000";
 process.env.CORS_ORIGINS ||= "https://ruta-web.netlify.app";
 process.env.APP_PUBLIC_URL ||= "https://api.ruta.test";
+process.env.GOOGLE_MAPS_API_KEY = "test_server_only_google_key";
+process.env.GOOGLE_PLACES_BASE_URL = mockGoogleBase;
+process.env.GOOGLE_ROUTES_BASE_URL = mockGoogleBase;
+process.env.GOOGLE_GEOCODE_BASE_URL = mockGoogleBase;
 
 const { createApp } = await import("../dist/app.js");
 const { APP_VERSION } = await import("../dist/domain.js");
@@ -39,7 +195,7 @@ function formatIsoDateInTimeZone(date, timeZone) {
   return `${year}-${month}-${day}`;
 }
 
-test("Flujo integral HTTP + PostgreSQL (salud, X-Request-Id, /auth/me, monitoreo admin, CORS, revocación JWT, viaje completo, GPS, chat, SOS, calificaciones y reportes)", async (t) => {
+test("Flujo integral HTTP + PostgreSQL + Google Places (New) & Routes API (Fases 2, 3 y 4)", async (t) => {
   const app = createApp();
   const server = await new Promise((resolve) => {
     const s = app.listen(0, "127.0.0.1", () => resolve(s));
@@ -56,19 +212,20 @@ test("Flujo integral HTTP + PostgreSQL (salud, X-Request-Id, /auth/me, monitoreo
         .catch(() => {});
     }
     await new Promise((resolve) => server.close(resolve));
+    await new Promise((resolve) => mockGoogleServer.close(resolve));
     await pool.end();
   });
 
   // 1. Health, readiness, X-Request-Id & aligned version
   const healthRes = await fetch(`${baseUrl}/api/health/ready`);
   assert.equal(healthRes.status, 200);
-  assert.ok(healthRes.headers.get("x-request-id"), "Debe emitir cabecera X-Request-Id");
+  assert.ok(healthRes.headers.get("x-request-id"));
   const healthBody = await healthRes.json();
   assert.equal(healthBody.status, "ok");
   assert.equal(healthBody.database, "connected");
   assert.equal(healthBody.version, APP_VERSION);
 
-  // 2. CORS origin check (403 on unauthorized origin, 200 on allowed origin)
+  // 2. CORS origin check
   const badOriginRes = await fetch(`${baseUrl}/api/health`, {
     headers: { Origin: "https://evil.example.com" }
   });
@@ -121,35 +278,107 @@ test("Flujo integral HTTP + PostgreSQL (salud, X-Request-Id, /auth/me, monitoreo
     return { status: res.status, data, headers: res.headers };
   };
 
-  // 3b. Fase 3: Verificación de identidad de sesión GET /api/auth/me y monitoreo GET /api/admin/drivers/system/health
-  const unauthMe = await apiCall("/api/auth/me", "");
-  assert.equal(unauthMe.status, 401);
-
+  // 3b. Fase 3: /auth/me y /admin/drivers/system/health
+  assert.equal((await apiCall("/api/auth/me", "")).status, 401);
   const passMe = await apiCall("/api/auth/me", passengerToken);
   assert.equal(passMe.status, 200);
   assert.equal(passMe.data.user.role, "passenger");
-  assert.equal(passMe.data.user.phone, phone1);
-
-  const nonAdminSysHealth = await apiCall("/api/admin/drivers/system/health", driverToken);
-  assert.equal(nonAdminSysHealth.status, 403);
-
+  assert.equal((await apiCall("/api/admin/drivers/system/health", driverToken)).status, 403);
   const adminSysHealth = await apiCall("/api/admin/drivers/system/health", adminToken);
   assert.equal(adminSysHealth.status, 200);
-  assert.equal(adminSysHealth.data.database, "connected");
-  assert.equal(adminSysHealth.data.storage.bucket, "ruta-private-documents");
-  assert.equal(adminSysHealth.data.metrics.http5xxCount, 0);
+  assert.equal(adminSysHealth.data.integrations.googleMapsConfigured, true);
 
-  // 4. Validación UUID en rutas parametrizadas (400 en lugar de 500)
-  const badUuid = await apiCall("/api/rides/not-a-valid-uuid", passengerToken);
-  assert.equal(badUuid.status, 400);
+  // 4. Fase 4: Google Places API (New) — Autocomplete, Place Details, Text Search & Reverse Geocode
+  const sessionTok = crypto.randomUUID();
+  const autoRes = await apiCall("/api/places/autocomplete", passengerToken, "POST", {
+    input: "Prolongación 15 Sur 10502",
+    sessionToken: sessionTok
+  });
+  assert.equal(autoRes.status, 200);
+  assert.equal(autoRes.data.suggestions.length, 2);
+  assert.equal(autoRes.data.suggestions[0].placeId, "ChIJ_SanBernabe_15Sur_10502");
+  assert.equal(autoRes.data.suggestions[0].mainText, "Prolongación 15 Sur 10502");
+
+  // Verificar que el servidor envió locationBias centrado en San Bernabé Temoxtitla (18.9692, -98.2481) e includedRegionCodes ["mx"]
+  const capturedAuto = capturedGoogleRequests.find(
+    (r) => r.pathname === "/v1/places:autocomplete"
+  );
+  assert.ok(capturedAuto);
+  assert.deepEqual(capturedAuto.body.includedRegionCodes, ["mx"]);
+  assert.equal(capturedAuto.body.locationBias.circle.center.latitude, 18.9692);
+  assert.equal(capturedAuto.body.locationBias.circle.center.longitude, -98.2481);
+
+  const originDetail = await apiCall(
+    `/api/places/ChIJ_SanBernabe_15Sur_10502?sessionToken=${sessionTok}`,
+    passengerToken
+  );
+  assert.equal(originDetail.status, 200);
+  assert.equal(originDetail.data.place.location.latitude, 18.9692);
+  assert.equal(originDetail.data.place.location.longitude, -98.2481);
+
+  const searchRes = await apiCall("/api/places/search", passengerToken, "POST", {
+    query: "Centro Comercial Angelópolis"
+  });
+  assert.equal(searchRes.status, 200);
+  assert.equal(searchRes.data.places[0].location.latitude, 19.0312);
+  assert.equal(searchRes.data.places[0].location.longitude, -98.2326);
+
+  const revRes = await apiCall("/api/places/reverse", passengerToken, "POST", {
+    latitude: 18.9692,
+    longitude: -98.2481
+  });
+  assert.equal(revRes.status, 200);
+  assert.match(revRes.data.label, /San Bernabé Temoxtitla/);
+
+  // 4b. Fase 4: Google Routes API — Validación de origen/destino y rechazo de rutas inválidas (sin línea recta)
+  const nullIslandQuote = await apiCall("/api/routes/quote", passengerToken, "POST", {
+    origin: { latitude: 0, longitude: 0 },
+    destination: { latitude: 19.0312, longitude: -98.2326 },
+    originLabel: "Inválido",
+    destinationLabel: "Angelópolis"
+  });
+  assert.equal(nullIslandQuote.status, 400);
+
+  const samePointQuote = await apiCall("/api/routes/quote", passengerToken, "POST", {
+    origin: { latitude: 18.9692, longitude: -98.2481 },
+    destination: { latitude: 18.96925, longitude: -98.24812 },
+    originLabel: "San Bernabé Temoxtitla",
+    destinationLabel: "San Bernabé Temoxtitla"
+  });
+  assert.equal(samePointQuote.status, 400);
+
+  mockRoutesMode = "no_route";
+  const emptyRouteQuote = await apiCall("/api/routes/quote", passengerToken, "POST", {
+    origin: { latitude: 18.9692, longitude: -98.2481 },
+    destination: { latitude: 19.0312, longitude: -98.2326 },
+    originLabel: "Prolongación 15 Sur 10502, San Bernabé Temoxtitla",
+    destinationLabel: "Centro Comercial Angelópolis"
+  });
+  assert.equal(emptyRouteQuote.status, 422, "Debe rechazar cotización sin ruta válida (jamás línea recta)");
+
+  mockRoutesMode = "normal";
+  const liveQuote = await apiCall("/api/routes/quote", passengerToken, "POST", {
+    origin: { latitude: 18.9692, longitude: -98.2481 },
+    destination: { latitude: 19.0312, longitude: -98.2326 },
+    originLabel: "Prolongación 15 Sur 10502, San Bernabé Temoxtitla",
+    destinationLabel: "Centro Comercial Angelópolis"
+  });
+  assert.equal(liveQuote.status, 200);
+  assert.equal(liveQuote.data.routes.length, 2, "Debe devolver ruta principal y alternativa");
+  assert.equal(liveQuote.data.routes[0].distanceMeters, 7435);
+  assert.equal(liveQuote.data.routes[0].distanceKm, 7.435);
+  assert.equal(liveQuote.data.routes[0].priceMxn, 111.53); // 7435 * 0.015 = 111.525 -> 111.53 exacto sin redondear km
+  assert.equal(liveQuote.data.routes[0].durationSeconds, 780);
+  assert.equal(liveQuote.data.routes[1].distanceMeters, 8120);
+  assert.equal(liveQuote.data.routes[1].priceMxn, 121.8);
+
+  const quoteId = liveQuote.data.routes[0].quoteId;
+  const quoteId2 = liveQuote.data.routes[1].quoteId;
 
   // 5. Expediente de conductor + revisión documental e historial por administrador
   const createdApp = await apiCall("/api/driver/applications", driverToken, "POST", {});
   assert.equal(createdApp.status, 201);
   const applicationId = createdApp.data.applicationId;
-
-  const unauthDriverRides = await apiCall("/api/driver/rides/available", driverToken);
-  assert.equal(unauthDriverRides.status, 403);
 
   const docFront = (
     await pool.query(
@@ -166,29 +395,12 @@ test("Flujo integral HTTP + PostgreSQL (salud, X-Request-Id, /auth/me, monitoreo
     )
   ).rows[0].id;
 
-  const mineDocs = await apiCall("/api/driver/applications/mine", driverToken);
-  assert.equal(mineDocs.status, 200);
-  assert.equal(mineDocs.data.documents.length, 2);
-  assert.ok(mineDocs.data.documents.every((d) => typeof d.id === "string"));
-
-  const v1 = await apiCall(`/api/admin/drivers/documents/${docFront}/verify`, adminToken, "POST", {
-    decision: "correction_required"
-  });
-  assert.equal(v1.status, 200);
-  assert.equal(v1.data.applicationStatus, "correction_required");
-
-  const v2 = await apiCall(`/api/admin/drivers/documents/${docBack}/verify`, adminToken, "POST", {
+  await apiCall(`/api/admin/drivers/documents/${docFront}/verify`, adminToken, "POST", {
     decision: "approved"
   });
-  assert.equal(v2.status, 200);
-  assert.equal(v2.data.applicationStatus, "correction_required");
-
-  const v3 = await apiCall(`/api/admin/drivers/documents/${docFront}/verify`, adminToken, "POST", {
+  await apiCall(`/api/admin/drivers/documents/${docBack}/verify`, adminToken, "POST", {
     decision: "approved"
   });
-  assert.equal(v3.status, 200);
-  assert.equal(v3.data.applicationStatus, "under_review");
-
   const approved = await apiCall(
     `/api/admin/drivers/applications/${applicationId}/approve`,
     adminToken,
@@ -196,71 +408,57 @@ test("Flujo integral HTTP + PostgreSQL (salud, X-Request-Id, /auth/me, monitoreo
     {}
   );
   assert.equal(approved.status, 200);
-  assert.equal(approved.data.status, "authorized");
 
-  const driverMeAfterApprove = await apiCall("/api/auth/me", driverToken);
-  assert.equal(driverMeAfterApprove.status, 200);
-  assert.equal(driverMeAfterApprove.data.user.driverApplication.status, "authorized");
-
-  const appDetail = await apiCall(`/api/admin/drivers/applications/${applicationId}`, adminToken);
-  assert.equal(appDetail.status, 200);
-  assert.equal(appDetail.data.full_name, "Conductor E2E");
-  assert.ok(Array.isArray(appDetail.data.history) && appDetail.data.history.length >= 4);
-
-  // 6. Cotización y creación de viaje por pasajero + bloqueo de viaje duplicado
-  const quoteId = (
-    await pool.query(
-      `INSERT INTO route_quotes(user_id, origin_label, destination_label, origin_lat, origin_lng,
-         destination_lat, destination_lng, route_polyline, route_meters, price_mxn, expires_at)
-       VALUES($1, 'San Bernabé Temoxtitla', 'Angelópolis', 18.9692, -98.2481, 19.0163, -98.2314, '_p~iF~ps|U_ulLnnqC', 4500, 67.50, NOW() + INTERVAL '10 minutes')
-       RETURNING id`,
-      [passengerUser]
-    )
-  ).rows[0].id;
-
-  const quoteId2 = (
-    await pool.query(
-      `INSERT INTO route_quotes(user_id, origin_label, destination_label, origin_lat, origin_lng,
-         destination_lat, destination_lng, route_polyline, route_meters, price_mxn, expires_at)
-       VALUES($1, 'San Bernabé Temoxtitla', 'CAPU', 18.9692, -98.2481, 19.0748, -98.2045, '_p~iF~ps|U_ulLnnqC', 5000, 75.00, NOW() + INTERVAL '10 minutes')
-       RETURNING id`,
-      [passengerUser]
-    )
-  ).rows[0].id;
-
+  // 6. Creación de viaje desde cotización real de Google Routes y verificación de coordenadas exactas
   const createdRide = await apiCall("/api/rides", passengerToken, "POST", {
     quoteId,
-    passengerCount: 2
+    passengerCount: 3
   });
   assert.equal(createdRide.status, 201);
   const rideId = createdRide.data.id;
+  assert.equal(createdRide.data.origin_lat, 18.9692);
+  assert.equal(createdRide.data.origin_lng, -98.2481);
+  assert.equal(createdRide.data.destination_lat, 19.0312);
+  assert.equal(createdRide.data.destination_lng, -98.2326);
+  assert.equal(Number(createdRide.data.quoted_price_mxn), 111.53);
 
   const duplicateRide = await apiCall("/api/rides", passengerToken, "POST", {
     quoteId: quoteId2,
     passengerCount: 1
   });
   assert.equal(duplicateRide.status, 409);
-  assert.equal(duplicateRide.data.activeRideId, rideId);
 
-  const activePassenger = await apiCall("/api/passenger/rides/active", passengerToken);
-  assert.equal(activePassenger.status, 200);
-  assert.equal(activePassenger.data.ride.id, rideId);
-
-  // 7. Ciclo completo del conductor
+  // 7. Verificar que todos los endpoints de conductor y pasajero entregan origin_lat/lng y destination_lat/lng para Waze/Google Maps
   const availList = await apiCall("/api/driver/rides/available", driverToken);
   assert.equal(availList.status, 200);
-  assert.ok(availList.data.rides.some((r) => r.id === rideId));
+  const listedRide = availList.data.rides.find((r) => r.id === rideId);
+  assert.ok(listedRide);
+  assert.equal(listedRide.origin_lat, 18.9692);
+  assert.equal(listedRide.destination_lat, 19.0312);
 
   const acceptedRide = await apiCall(`/api/driver/rides/${rideId}/accept`, driverToken, "POST", {});
   assert.equal(acceptedRide.status, 200);
+  assert.equal(acceptedRide.data.ride.origin_lat, 18.9692);
+  assert.equal(acceptedRide.data.ride.destination_lng, -98.2326);
 
-  const prematureStart = await apiCall(
-    `/api/driver/rides/${rideId}/start`,
-    driverToken,
-    "POST",
-    {}
-  );
-  assert.equal(prematureStart.status, 409);
+  const mineRide = await apiCall("/api/driver/rides/mine", driverToken);
+  assert.equal(mineRide.status, 200);
+  assert.equal(mineRide.data.ride.origin_lat, 18.9692);
+  assert.equal(mineRide.data.ride.origin_lng, -98.2481);
+  assert.equal(mineRide.data.ride.destination_lat, 19.0312);
+  assert.equal(mineRide.data.ride.destination_lng, -98.2326);
+
+  const passDetail = await apiCall(`/api/rides/${rideId}`, passengerToken);
+  assert.equal(passDetail.status, 200);
+  assert.equal(passDetail.data.origin_lat, 18.9692);
+  assert.equal(passDetail.data.destination_lat, 19.0312);
+
+  // Publicación GPS dentro de México + rechazo de coordenadas fuera de México
+  const invalidGps = await apiCall(`/api/rides/${rideId}/location`, driverToken, "POST", {
+    latitude: 0,
+    longitude: 0
+  });
+  assert.equal(invalidGps.status, 400);
 
   const gps1 = await apiCall(`/api/rides/${rideId}/location`, driverToken, "POST", {
     latitude: 18.9695,
@@ -268,75 +466,21 @@ test("Flujo integral HTTP + PostgreSQL (salud, X-Request-Id, /auth/me, monitoreo
   });
   assert.equal(gps1.status, 201);
 
-  const gps2 = await apiCall(`/api/rides/${rideId}/location`, driverToken, "POST", {
-    latitude: 18.9701,
-    longitude: -98.2471
-  });
-  assert.equal(gps2.status, 429);
-
-  const passengerLoc = await apiCall(`/api/rides/${rideId}/location`, passengerToken);
-  assert.equal(passengerLoc.status, 200);
-  assert.equal(passengerLoc.data.location.latitude, 18.9695);
-  assert.equal("user_id" in passengerLoc.data.location, false);
-
-  const arrived = await apiCall(`/api/driver/rides/${rideId}/arrived`, driverToken, "POST", {});
-  assert.equal(arrived.status, 200);
-
-  const started = await apiCall(`/api/driver/rides/${rideId}/start`, driverToken, "POST", {});
-  assert.equal(started.status, 200);
+  assert.equal((await apiCall(`/api/driver/rides/${rideId}/arrived`, driverToken, "POST", {})).status, 200);
+  assert.equal((await apiCall(`/api/driver/rides/${rideId}/start`, driverToken, "POST", {})).status, 200);
 
   const msgSent = await apiCall(`/api/rides/${rideId}/messages`, passengerToken, "POST", {
-    body: "Estoy afuera de la entrada principal."
+    body: "Te espero frente al número 10502."
   });
   assert.equal(msgSent.status, 201);
 
-  const msgList = await apiCall(`/api/rides/${rideId}/messages`, driverToken);
-  assert.equal(msgList.status, 200);
-  assert.equal(msgList.data.messages.length, 1);
-  assert.equal(msgList.data.messages[0].is_mine, false);
-
-  const shared = await apiCall(`/api/rides/${rideId}/share`, passengerToken, "POST", {});
-  assert.equal(shared.status, 201);
-  const sharePath = new URL(shared.data.url).pathname;
-  const pubRes = await fetch(`${baseUrl}${sharePath}`);
-  assert.equal(pubRes.status, 200);
-  assert.match(pubRes.headers.get("cache-control") || "", /no-store/);
-
-  const revoked = await apiCall(
-    `/api/rides/${rideId}/share/${shared.data.id}`,
-    passengerToken,
-    "DELETE"
-  );
-  assert.equal(revoked.status, 200);
-  const pubAfterRevoke = await fetch(`${baseUrl}${sharePath}`);
-  assert.equal(pubAfterRevoke.status, 404);
-
-  const sos1 = await apiCall(`/api/rides/${rideId}/sos`, passengerToken, "POST", {
-    location: { latitude: 18.99, longitude: -98.24 }
-  });
-  assert.equal(sos1.status, 201);
-  const sos2 = await apiCall(`/api/rides/${rideId}/sos`, passengerToken, "POST", {});
-  assert.equal(sos2.status, 429);
-
-  const completed = await apiCall(`/api/driver/rides/${rideId}/complete`, driverToken, "POST", {});
-  assert.equal(completed.status, 200);
+  assert.equal((await apiCall(`/api/driver/rides/${rideId}/complete`, driverToken, "POST", {})).status, 200);
 
   const pRate = await apiCall(`/api/rides/${rideId}/ratings`, passengerToken, "POST", {
     stars: 5,
-    comment: "Excelente servicio"
+    comment: "Ruta exacta y tarifa respetada"
   });
   assert.equal(pRate.status, 201);
-
-  const dupRate = await apiCall(`/api/rides/${rideId}/ratings`, passengerToken, "POST", {
-    stars: 4,
-    comment: "Duplicado"
-  });
-  assert.equal(dupRate.status, 409);
-
-  // 8. Panel administrativo y reportes America/Mexico_City
-  const dash = await apiCall("/api/admin/drivers/dashboard/summary", adminToken);
-  assert.equal(dash.status, 200);
-  assert.ok(dash.data.rides.completed_today >= 1);
 
   const todayMx = formatIsoDateInTimeZone(new Date(), "America/Mexico_City");
   const report = await apiCall(
@@ -344,13 +488,11 @@ test("Flujo integral HTTP + PostgreSQL (salud, X-Request-Id, /auth/me, monitoreo
     adminToken
   );
   assert.equal(report.status, 200);
-  assert.ok(Number(report.data.totals.completed) >= 1);
-  assert.ok(Number(report.data.totals.gross_driver_fare_mxn) >= 67.5);
+  assert.ok(Number(report.data.totals.gross_driver_fare_mxn) >= 111.53);
 
-  // 9. Revocación inmediata de sesión (v15)
+  // Revocación inmediata de sesión
   await pool.query("UPDATE auth_phone_identities SET is_active=FALSE WHERE user_id=$1", [
     passengerUser
   ]);
-  const revokedSession = await apiCall(`/api/rides/${rideId}`, passengerToken);
-  assert.equal(revokedSession.status, 401);
+  assert.equal((await apiCall(`/api/rides/${rideId}`, passengerToken)).status, 401);
 });

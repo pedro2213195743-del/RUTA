@@ -3,28 +3,30 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import ts from "typescript";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const rootDir = path.resolve(__dirname, "..");
+
+async function importTypeScriptModule(relPath) {
+  const fullPath = path.join(rootDir, relPath);
+  const tsSource = fs.readFileSync(fullPath, "utf8");
+  const transpiled = ts.transpileModule(tsSource, {
+    compilerOptions: {
+      module: ts.ModuleKind.ES2022,
+      target: ts.ScriptTarget.ES2022
+    }
+  }).outputText;
+  const dataUrl = `data:text/javascript;base64,${Buffer.from(transpiled, "utf8").toString("base64")}`;
+  return import(dataUrl);
+}
 
 async function loadDomainModule() {
   const distPath = path.join(rootDir, "dist", "domain.js");
   if (fs.existsSync(distPath)) {
     return import(distPath);
   }
-  const tsSource = fs.readFileSync(path.join(rootDir, "src", "domain.ts"), "utf8");
-  const jsSource = tsSource
-    .replace(/: ReadonlyArray<string>/g, "")
-    .replace(/: "image\/jpeg" \| "image\/png" \| "image\/heic" \| null/g, "")
-    .replace(/: "correction_required" \| "under_review"/g, "")
-    .replace(/: value is string/g, "")
-    .replace(/: Buffer/g, "")
-    .replace(/: number/g, "")
-    .replace(/: string \| null/g, "")
-    .replace(/: string/g, "")
-    .replace(/: unknown/g, "");
-  const dataUrl = `data:text/javascript;base64,${Buffer.from(jsSource, "utf8").toString("base64")}`;
-  return import(dataUrl);
+  return importTypeScriptModule("src/domain.ts");
 }
 
 async function loadLoggerModule() {
@@ -36,18 +38,7 @@ async function loadLoggerModule() {
 }
 
 async function loadWebUtilsModule() {
-  const tsSource = fs.readFileSync(path.join(rootDir, "web", "src", "utils.ts"), "utf8");
-  const jsSource = tsSource
-    .replace(/:\s*ReadonlyArray<\[number,\s*number\]>/g, "")
-    .replace(/:\s*Array<\[number,\s*number\]>/g, "")
-    .replace(/:\s*\{\s*path:\s*string;\s*start:\s*\{\s*x:\s*number;\s*y:\s*number\s*\};\s*end:\s*\{\s*x:\s*number;\s*y:\s*number\s*\};\s*\}\s*\|\s*null/g, "")
-    .replace(/\?:\s*string\s*\|\s*null/g, "")
-    .replace(/:\s*string\s*\|\s*null/g, "")
-    .replace(/:\s*string/g, "")
-    .replace(/:\s*number/g, "")
-    .replace(/:\s*unknown/g, "");
-  const dataUrl = `data:text/javascript;base64,${Buffer.from(jsSource, "utf8").toString("base64")}`;
-  return import(dataUrl);
+  return importTypeScriptModule("web/src/utils.ts");
 }
 
 test("Tarifa RUTA ($15 MXN/km) coincide con redondeo exacto en centavos sin deriva flotante", async () => {
@@ -56,6 +47,7 @@ test("Tarifa RUTA ($15 MXN/km) coincide con redondeo exacto en centavos sin deri
   assert.equal(priceForMeters(1001), 15.02);
   assert.equal(priceForMeters(2500), 37.5);
   assert.equal(priceForMeters(3333), 50.0);
+  assert.equal(priceForMeters(7435), 111.53); // 7435 * 0.015 = 111.525 -> 111.53
   assert.equal(priceForMeters(1), 0.02);
 
   for (let m = 1; m <= 2000; m++) {
@@ -292,16 +284,10 @@ test("Fase 2 — Seguridad Android, firma permanente vía GitHub Secrets y ausen
 test("Fase 3 — Infraestructura Real: eliminación total de ntfy.sh/demoApi/localStorage provisional, lockfiles y redacción de logs", async () => {
   const webSrcDir = path.join(rootDir, "web", "src");
 
-  // 1. Archivos provisionales eliminados definitivamente
   for (const removedFile of ["proSync.ts", "proTypes.ts", "demoApi.ts"]) {
-    assert.equal(
-      fs.existsSync(path.join(webSrcDir, removedFile)),
-      false,
-      `${removedFile} debe haber sido eliminado en Fase 3`
-    );
+    assert.equal(fs.existsSync(path.join(webSrcDir, removedFile)), false);
   }
 
-  // 2. Cero rastros de ntfy.sh, hash maestro cliente EXPECTED_K2, localStorage provisional, OSRM o redondeo de tarifas en web/src
   const webFiles = fs
     .readdirSync(webSrcDir)
     .filter((f) => f.endsWith(".ts") || f.endsWith(".tsx"));
@@ -309,25 +295,22 @@ test("Fase 3 — Infraestructura Real: eliminación total de ntfy.sh/demoApi/loc
 
   for (const file of webFiles) {
     const content = fs.readFileSync(path.join(webSrcDir, file), "utf8");
-    assert.doesNotMatch(content, /ntfy\.sh|ruta_puebla_v/i, `Prohibido ntfy.sh en ${file}`);
-    assert.doesNotMatch(content, /EXPECTED_K2|unlockAdmin/, `Prohibido hash admin cliente en ${file}`);
-    assert.doesNotMatch(content, /demoApi|isDemoMode/, `Prohibido modo demo en ${file}`);
-    assert.doesNotMatch(content, /localStorage/, `Prohibido localStorage provisional en ${file}`);
-    assert.doesNotMatch(content, /project-osrm|calcOsrm/, `Prohibido OSRM/Haversine en ${file}`);
-    assert.doesNotMatch(content, /roundUpToTen|calcRutaFare/, `Prohibida tarifa escalonada/redondeada en ${file}`);
+    assert.doesNotMatch(content, /ntfy\.sh|ruta_puebla_v/i);
+    assert.doesNotMatch(content, /EXPECTED_K2|unlockAdmin/);
+    assert.doesNotMatch(content, /demoApi|isDemoMode/);
+    assert.doesNotMatch(content, /localStorage/);
+    assert.doesNotMatch(content, /project-osrm|calcOsrm/);
+    assert.doesNotMatch(content, /roundUpToTen|calcRutaFare/);
   }
 
-  // 3. Todas las vistas principales consumen exclusivamente ./api
   for (const viewFile of ["App.tsx", "AuthView.tsx", "PassengerView.tsx", "ProDriverView.tsx", "AdminPanel.tsx"]) {
     const content = fs.readFileSync(path.join(webSrcDir, viewFile), "utf8");
-    assert.match(content, /from\s+"\.\/api"/, `${viewFile} debe conectarse a ./api`);
+    assert.match(content, /from\s+"\.\/api"/);
   }
 
-  // 4. Lockfiles reproducibles presentes
   assert.equal(fs.existsSync(path.join(rootDir, "package-lock.json")), true);
   assert.equal(fs.existsSync(path.join(rootDir, "web", "package-lock.json")), true);
 
-  // 5. Redacción automática de PII y tokens en el logger estructurado
   const { redactSensitiveText } = await loadLoggerModule();
   const masked = redactSensitiveText(
     "Error con Authorization: Bearer eyJhbGciOiJIUzI1NiJ9.payload.sig para +522213195743"
@@ -336,4 +319,73 @@ test("Fase 3 — Infraestructura Real: eliminación total de ntfy.sh/demoApi/loc
   assert.doesNotMatch(masked, /221319/);
   assert.match(masked, /Bearer \[REDACTED\]/);
   assert.match(masked, /\+52\*{6}5743/);
+});
+
+test("Fase 4 — Validación geográfica de México, precisión GPS y transferencia exacta de coordenadas a Google Maps y Waze", async () => {
+  const {
+    SAN_BERNABE_TEMOXTITLA_CENTER,
+    isValidMexicoCoordinate,
+    separationMetersBetweenPoints
+  } = await loadDomainModule();
+  const {
+    classifyGpsAccuracy,
+    createPlacesSessionToken,
+    buildGoogleMapsNavigationUrl,
+    buildWazeNavigationUrl
+  } = await loadWebUtilsModule();
+
+  // 1. Centro inicial en San Bernabé Temoxtitla, Ocoyucan, Puebla y límites de México
+  assert.equal(
+    isValidMexicoCoordinate(
+      SAN_BERNABE_TEMOXTITLA_CENTER.latitude,
+      SAN_BERNABE_TEMOXTITLA_CENTER.longitude
+    ),
+    true
+  );
+  assert.equal(isValidMexicoCoordinate(19.0414, -98.2063), true); // Puebla
+  assert.equal(isValidMexicoCoordinate(19.3182, -98.2375), true); // Tlaxcala
+  assert.equal(isValidMexicoCoordinate(0, 0), false); // Null Island bloqueado
+  assert.equal(isValidMexicoCoordinate(40.7128, -74.006), false); // Fuera de México bloqueado
+  assert.equal(isValidMexicoCoordinate(Number.NaN, -98.2), false);
+
+  // 2. Separación mínima entre origen y destino
+  assert.equal(separationMetersBetweenPoints(18.9692, -98.2481, 18.9692, -98.2481), 0);
+  assert.ok(separationMetersBetweenPoints(18.9692, -98.2481, 19.0312, -98.2326) > 6500);
+
+  // 3. Clasificación de precisión GPS visible al usuario
+  assert.equal(classifyGpsAccuracy(12).tier, "high");
+  assert.equal(classifyGpsAccuracy(42).tier, "medium");
+  assert.equal(classifyGpsAccuracy(135).tier, "low");
+  assert.equal(classifyGpsAccuracy(null).tier, "unknown");
+
+  // 4. Token UUID v4 para sesiones de Google Places Autocomplete
+  const tok = createPlacesSessionToken();
+  assert.match(tok, /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i);
+
+  // 5. Transferencia exacta de coordenadas de origen y destino hacia Google Maps y Waze
+  const gmapsUrl = buildGoogleMapsNavigationUrl({
+    originLat: 18.9692,
+    originLng: -98.2481,
+    destinationLat: 19.0312,
+    destinationLng: -98.2326,
+    destinationLabel: "Centro Comercial Angelópolis"
+  });
+  const parsedGmaps = new URL(gmapsUrl);
+  assert.equal(parsedGmaps.hostname, "www.google.com");
+  assert.equal(parsedGmaps.searchParams.get("origin"), "18.969200,-98.248100");
+  assert.equal(parsedGmaps.searchParams.get("destination"), "19.031200,-98.232600");
+  assert.equal(parsedGmaps.searchParams.get("travelmode"), "driving");
+
+  const wazeUrl = buildWazeNavigationUrl({
+    originLat: 18.9692,
+    originLng: -98.2481,
+    destinationLat: 19.0312,
+    destinationLng: -98.2326,
+    destinationLabel: "Centro Comercial Angelópolis"
+  });
+  const parsedWaze = new URL(wazeUrl);
+  assert.equal(parsedWaze.hostname, "waze.com");
+  assert.equal(parsedWaze.searchParams.get("ll"), "19.031200,-98.232600");
+  assert.equal(parsedWaze.searchParams.get("from"), "18.969200,-98.248100");
+  assert.equal(parsedWaze.searchParams.get("navigate"), "yes");
 });

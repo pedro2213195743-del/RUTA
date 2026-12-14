@@ -1,19 +1,36 @@
 import { useEffect, useRef, useState } from "react";
 import { api } from "./api";
-import type { AuthenticatedUser, PlaceCandidate, RouteQuoteOption } from "./api";
-import { decodePolyline, formatDurationLabel, projectPolylineToSvg } from "./utils";
+import type {
+  AuthenticatedUser,
+  PlaceAutocompleteSuggestion,
+  PlaceCandidate,
+  RouteQuoteOption
+} from "./api";
+import {
+  classifyGpsAccuracy,
+  createPlacesSessionToken,
+  decodePolyline,
+  formatDurationLabel,
+  projectPolylineToSvg
+} from "./utils";
 
 export type MapPoint = {
   lat: number;
   lng: number;
   label: string;
   accuracyMeters?: number | null;
+  source?: "gps" | "manual" | "default";
 };
+
+export type GpsStatus = "locating" | "locked" | "error";
 
 interface Props {
   user: AuthenticatedUser;
   origin: MapPoint;
-  originReady: boolean;
+  originConfirmed: boolean;
+  gpsStatus: GpsStatus;
+  mapPickTarget: "origin" | "destination";
+  onChangeMapPickTarget: (target: "origin" | "destination") => void;
   onSetOrigin: (pt: MapPoint) => void;
   onLocateGps: () => void;
   destination: MapPoint | null;
@@ -28,7 +45,10 @@ const ACTIVE_RIDE_SESSION_KEY = "ruta_last_passenger_ride_id";
 export function PassengerView({
   user,
   origin,
-  originReady,
+  originConfirmed,
+  gpsStatus,
+  mapPickTarget,
+  onChangeMapPickTarget,
   onSetOrigin,
   onLocateGps,
   destination,
@@ -39,12 +59,18 @@ export function PassengerView({
 }: Props) {
   const [editingOrigin, setEditingOrigin] = useState(false);
   const [originQuery, setOriginQuery] = useState("");
+  const [originSuggestions, setOriginSuggestions] = useState<PlaceAutocompleteSuggestion[]>([]);
   const [originResults, setOriginResults] = useState<PlaceCandidate[]>([]);
   const [searchingOrigin, setSearchingOrigin] = useState(false);
+  const originSessionRef = useRef<string>(createPlacesSessionToken());
+  const originDebRef = useRef<number | null>(null);
 
   const [destQuery, setDestQuery] = useState("");
+  const [destSuggestions, setDestSuggestions] = useState<PlaceAutocompleteSuggestion[]>([]);
   const [destResults, setDestResults] = useState<PlaceCandidate[]>([]);
   const [searchingDest, setSearchingDest] = useState(false);
+  const destSessionRef = useRef<string>(createPlacesSessionToken());
+  const destDebRef = useRef<number | null>(null);
 
   const [quotes, setQuotes] = useState<RouteQuoteOption[]>([]);
   const [selectedQuoteId, setSelectedQuoteId] = useState<string>("");
@@ -79,7 +105,14 @@ export function PassengerView({
   const pollBusyRef = useRef(false);
   const chatPollBusyRef = useRef(false);
 
-  // Recuperar viaje activo desde PostgreSQL al iniciar o recargar
+  // Si el GPS falla, abrir automáticamente el selector manual de origen
+  useEffect(() => {
+    if (gpsStatus === "error" && !originConfirmed) {
+      setEditingOrigin(true);
+    }
+  }, [gpsStatus, originConfirmed]);
+
+  // Recuperar viaje activo desde PostgreSQL al iniciar
   useEffect(() => {
     let cancelled = false;
     const restore = async () => {
@@ -109,7 +142,7 @@ export function PassengerView({
           }
         }
       } catch {
-        // Ignore startup check failure
+        // Ignore
       }
     };
     void restore();
@@ -118,9 +151,9 @@ export function PassengerView({
     };
   }, [user.id]);
 
-  // Cotizar automáticamente con Google Routes en el backend cuando cambian origen y destino válidos
+  // Cotizar automáticamente con Google Routes API solo cuando origen Y destino estén confirmados y válidos
   useEffect(() => {
-    if (activeRide || !destination || !originReady) {
+    if (activeRide || !destination || !originConfirmed) {
       setQuotes([]);
       setSelectedQuoteId("");
       if (!activeRide) onActivePolylineChange("");
@@ -148,7 +181,7 @@ export function PassengerView({
           setQuotes([]);
           setSelectedQuoteId("");
           onActivePolylineChange("");
-          setErrMsg(err?.message || "No fue posible cotizar una ruta válida por carretera.");
+          setErrMsg(err?.message || "No se encontró una ruta válida por carretera.");
         }
       } finally {
         if (!cancelled) setQuoting(false);
@@ -158,9 +191,16 @@ export function PassengerView({
     return () => {
       cancelled = true;
     };
-  }, [origin.lat, origin.lng, originReady, destination?.lat, destination?.lng, Boolean(activeRide)]);
+  }, [
+    origin.lat,
+    origin.lng,
+    originConfirmed,
+    destination?.lat,
+    destination?.lng,
+    Boolean(activeRide)
+  ]);
 
-  // Polling sin solapamiento del estado del viaje y ubicación GPS del conductor cada 5 segundos
+  // Polling de estado y ubicación GPS del conductor cada 5s
   useEffect(() => {
     if (!activeRide?.id) {
       onPeerLocationChange(null);
@@ -210,7 +250,7 @@ export function PassengerView({
           }
         }
       } catch {
-        // Reintento en siguiente ciclo
+        // Retry next cycle
       } finally {
         pollBusyRef.current = false;
       }
@@ -224,7 +264,7 @@ export function PassengerView({
     };
   }, [activeRide?.id]);
 
-  // Polling del chat privado vinculado al ride_id cada 3 segundos mientras el viaje está aceptado o en curso
+  // Polling de chat privado cada 3s
   useEffect(() => {
     if (!activeRide?.id || !["accepted", "in_progress"].includes(activeRide.status)) {
       setMessages([]);
@@ -239,7 +279,7 @@ export function PassengerView({
         const res = await api.getRideMessages(activeRide.id);
         if (!cancelled) setMessages(res.messages);
       } catch {
-        // Ignore transient chat errors
+        // Ignore
       } finally {
         chatPollBusyRef.current = false;
       }
@@ -253,26 +293,128 @@ export function PassengerView({
     };
   }, [activeRide?.id, activeRide?.status]);
 
-  const handleSearchOrigin = async () => {
-    if (originQuery.trim().length < 2) return;
+  // Autocompletado Google Places API (New) para Origen
+  const handleOriginInputChange = (text: string) => {
+    setOriginQuery(text);
+    setOriginResults([]);
+    if (originDebRef.current) window.clearTimeout(originDebRef.current);
+    if (text.trim().length < 2) {
+      setOriginSuggestions([]);
+      return;
+    }
+    originDebRef.current = window.setTimeout(async () => {
+      try {
+        const res = await api.autocompletePlaces(text.trim(), originSessionRef.current, {
+          latitude: origin.lat,
+          longitude: origin.lng
+        });
+        setOriginSuggestions(res.suggestions);
+      } catch {
+        setOriginSuggestions([]);
+      }
+    }, 260);
+  };
+
+  const handlePickOriginSuggestion = async (s: PlaceAutocompleteSuggestion) => {
     setSearchingOrigin(true);
     setErrMsg("");
     try {
-      const res = await api.searchPlaces(originQuery.trim());
-      setOriginResults(res.places);
+      const res = await api.getPlaceDetails(s.placeId, originSessionRef.current);
+      originSessionRef.current = createPlacesSessionToken();
+      const p = res.place;
+      const lbl = p.address && !p.address.includes(p.name) ? `${p.name}, ${p.address}` : p.address || p.name;
+      onSetOrigin({
+        lat: p.location.latitude,
+        lng: p.location.longitude,
+        label: lbl || s.fullText,
+        accuracyMeters: null,
+        source: "manual"
+      });
+      setOriginSuggestions([]);
+      setOriginResults([]);
+      setEditingOrigin(false);
     } catch (err: any) {
-      setErrMsg(err?.message || "No fue posible buscar la ubicación de origen.");
+      setErrMsg(err?.message || "No se pudo obtener la ubicación exacta del origen.");
     } finally {
       setSearchingOrigin(false);
     }
   };
 
-  const handleSearchDest = async () => {
+  const handleSearchOriginDirect = async () => {
+    if (originQuery.trim().length < 2) return;
+    setSearchingOrigin(true);
+    setErrMsg("");
+    try {
+      const res = await api.searchPlaces(originQuery.trim(), {
+        latitude: origin.lat,
+        longitude: origin.lng
+      });
+      setOriginSuggestions([]);
+      setOriginResults(res.places);
+    } catch (err: any) {
+      setErrMsg(err?.message || "No fue posible buscar la dirección de origen.");
+    } finally {
+      setSearchingOrigin(false);
+    }
+  };
+
+  // Autocompletado Google Places API (New) para Destino
+  const handleDestInputChange = (text: string) => {
+    setDestQuery(text);
+    setDestResults([]);
+    if (destDebRef.current) window.clearTimeout(destDebRef.current);
+    if (text.trim().length < 2) {
+      setDestSuggestions([]);
+      return;
+    }
+    destDebRef.current = window.setTimeout(async () => {
+      try {
+        const res = await api.autocompletePlaces(text.trim(), destSessionRef.current, {
+          latitude: origin.lat,
+          longitude: origin.lng
+        });
+        setDestSuggestions(res.suggestions);
+      } catch {
+        setDestSuggestions([]);
+      }
+    }, 260);
+  };
+
+  const handlePickDestSuggestion = async (s: PlaceAutocompleteSuggestion) => {
+    setSearchingDest(true);
+    setErrMsg("");
+    try {
+      const res = await api.getPlaceDetails(s.placeId, destSessionRef.current);
+      destSessionRef.current = createPlacesSessionToken();
+      const p = res.place;
+      const lbl = p.address && !p.address.includes(p.name) ? `${p.name}, ${p.address}` : p.address || p.name;
+      const finalLabel = lbl || s.fullText;
+      onSetDestination({
+        lat: p.location.latitude,
+        lng: p.location.longitude,
+        label: finalLabel,
+        source: "manual"
+      });
+      setDestQuery(finalLabel);
+      setDestSuggestions([]);
+      setDestResults([]);
+    } catch (err: any) {
+      setErrMsg(err?.message || "No se pudieron obtener las coordenadas exactas del destino.");
+    } finally {
+      setSearchingDest(false);
+    }
+  };
+
+  const handleSearchDestDirect = async () => {
     if (destQuery.trim().length < 2) return;
     setSearchingDest(true);
     setErrMsg("");
     try {
-      const res = await api.searchPlaces(destQuery.trim());
+      const res = await api.searchPlaces(destQuery.trim(), {
+        latitude: origin.lat,
+        longitude: origin.lng
+      });
+      setDestSuggestions([]);
       setDestResults(res.places);
     } catch (err: any) {
       setErrMsg(err?.message || "No fue posible buscar el destino.");
@@ -283,22 +425,17 @@ export function PassengerView({
 
   const handleRequestRide = async () => {
     const selected = quotes.find((q) => q.quoteId === selectedQuoteId) || quotes[0];
-    if (!selected || !originReady || !destination) {
-      setErrMsg("Selecciona un origen y destino con ruta válida antes de solicitar.");
+    if (!originConfirmed || !destination || !selected) {
+      setErrMsg(
+        "Debes contar con un punto de partida confirmado, un destino válido y una ruta por carretera antes de solicitar."
+      );
       return;
     }
     setRequestingRide(true);
     setErrMsg("");
     try {
       const created = await api.requestRide(selected.quoteId, passengerCount);
-      const detail = await api.getRide(created.id).catch(() => ({
-        ...created,
-        origin_label: origin.label,
-        destination_label: destination.label,
-        passenger_count: passengerCount,
-        driver_arrived_at: null
-      }));
-      setActiveRide(detail);
+      setActiveRide(created);
       setRatingStatus(null);
       setShareInfo(null);
       try {
@@ -436,6 +573,7 @@ export function PassengerView({
     setMessages([]);
     setShareInfo(null);
     onSetDestination(null);
+    setDestQuery("");
     onActivePolylineChange("");
     onPeerLocationChange(null);
     try {
@@ -487,7 +625,7 @@ export function PassengerView({
           </div>
           <div style={{ display: "flex", justifyContent: "space-between", marginTop: 4 }}>
             <span>
-              Distancia: <b>{((activeRide.route_meters || 0) / 1000).toFixed(2)} km</b> ·{" "}
+              Distancia: <b>{((activeRide.route_meters || 0) / 1000).toFixed(3)} km</b> ·{" "}
               <b>{activeRide.passenger_count || 1}</b> pasajero(s)
             </span>
             <strong style={{ color: "#0f172a", fontSize: 15 }}>
@@ -733,26 +871,30 @@ export function PassengerView({
   const svgPreview = selectedQuote
     ? projectPolylineToSvg(decodePolyline(selectedQuote.encodedPolyline))
     : null;
+  const gpsAccuracyInfo = classifyGpsAccuracy(origin.accuracyMeters);
 
   return (
     <div className="card" style={{ display: "grid", gap: 12 }}>
       <div
         style={{
-          background: "#f8fafc",
-          border: "1px solid #e2e8f0",
+          background: originConfirmed ? "#f8fafc" : "#fffbeb",
+          border: `1.5px solid ${originConfirmed ? "#e2e8f0" : "#fde68a"}`,
           borderRadius: 14,
           padding: "10px 12px"
         }}
       >
-        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-          <span className="fieldLabel" style={{ marginBottom: 0, color: "#059669" }}>
-            Punto de partida
+        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 6 }}>
+          <span
+            className="fieldLabel"
+            style={{ marginBottom: 0, color: originConfirmed ? "#059669" : "#b45309" }}
+          >
+            {originConfirmed ? "Punto de partida confirmado" : "Punto de partida requerido"}
           </span>
-          <div style={{ display: "flex", gap: 6 }}>
+          <div style={{ display: "flex", gap: 5 }}>
             <button
               type="button"
               className="ghostBtn"
-              style={{ padding: "4px 9px", fontSize: 11.5 }}
+              style={{ padding: "4px 8px", fontSize: 11 }}
               onClick={() => {
                 setEditingOrigin(false);
                 onLocateGps();
@@ -763,22 +905,56 @@ export function PassengerView({
             <button
               type="button"
               className="ghostBtn"
-              style={{ padding: "4px 9px", fontSize: 11.5 }}
+              style={{
+                padding: "4px 8px",
+                fontSize: 11,
+                background: mapPickTarget === "origin" ? "#0f172a" : "#ffffff",
+                color: mapPickTarget === "origin" ? "#ffffff" : "#334155"
+              }}
+              onClick={() =>
+                onChangeMapPickTarget(mapPickTarget === "origin" ? "destination" : "origin")
+              }
+            >
+              {mapPickTarget === "origin" ? "Tocando mapa…" : "Mapa"}
+            </button>
+            <button
+              type="button"
+              className="ghostBtn"
+              style={{ padding: "4px 8px", fontSize: 11 }}
               onClick={() => setEditingOrigin((v) => !v)}
             >
-              {editingOrigin ? "Cerrar" : "Buscar"}
+              {editingOrigin ? "Cerrar" : "Escribir"}
             </button>
           </div>
         </div>
 
         {!editingOrigin ? (
-          <div style={{ marginTop: 4 }}>
-            <div style={{ fontSize: 13.5, fontWeight: 700 }}>{origin.label}</div>
-            {typeof origin.accuracyMeters === "number" && origin.accuracyMeters > 0 && (
-              <div style={{ fontSize: 11.5, color: "#64748b", marginTop: 2 }}>
-                Precisión GPS: ±{Math.round(origin.accuracyMeters)} m
-              </div>
-            )}
+          <div style={{ marginTop: 5, display: "grid", gap: 3 }}>
+            <div style={{ fontSize: 13.5, fontWeight: 700 }}>
+              {gpsStatus === "locating" && !originConfirmed
+                ? "Obteniendo ubicación GPS precisa del dispositivo…"
+                : origin.label}
+            </div>
+            <div
+              style={{
+                fontSize: 11.5,
+                fontWeight: 700,
+                color:
+                  gpsAccuracyInfo.tier === "high"
+                    ? "#047857"
+                    : gpsAccuracyInfo.tier === "medium"
+                      ? "#0369a1"
+                      : gpsAccuracyInfo.tier === "low"
+                        ? "#b45309"
+                        : "#64748b"
+              }}
+            >
+              {origin.source === "manual"
+                ? `Selección manual precisa (${origin.lat.toFixed(5)}, ${origin.lng.toFixed(5)})`
+                : gpsStatus === "error" && !originConfirmed
+                  ? "No se pudo obtener señal GPS. Toca «Mapa» o «Escribir» para fijar tu origen."
+                  : gpsAccuracyInfo.label}
+            </div>
           </div>
         ) : (
           <div style={{ marginTop: 8, display: "grid", gap: 7 }}>
@@ -786,19 +962,38 @@ export function PassengerView({
               <input
                 className="textInput"
                 value={originQuery}
-                onChange={(e) => setOriginQuery(e.target.value)}
-                onKeyDown={(e) => e.key === "Enter" && void handleSearchOrigin()}
-                placeholder="Calle y número o lugar en Puebla/Tlaxcala…"
+                onChange={(e) => handleOriginInputChange(e.target.value)}
+                onKeyDown={(e) => e.key === "Enter" && void handleSearchOriginDirect()}
+                placeholder="Calle y número o comercio (ej. Prolongación 15 Sur 10502)…"
               />
               <button
                 type="button"
                 className="ghostBtn"
                 disabled={searchingOrigin}
-                onClick={() => void handleSearchOrigin()}
+                onClick={() => void handleSearchOriginDirect()}
               >
                 {searchingOrigin ? "…" : "Buscar"}
               </button>
             </div>
+
+            {originSuggestions.length > 0 && (
+              <div className="suggestList">
+                {originSuggestions.map((s) => (
+                  <button
+                    key={s.placeId}
+                    type="button"
+                    className="suggestItem"
+                    onClick={() => void handlePickOriginSuggestion(s)}
+                  >
+                    <div>
+                      <b>{s.mainText}</b>
+                      <small>{s.secondaryText}</small>
+                    </div>
+                  </button>
+                ))}
+              </div>
+            )}
+
             {originResults.length > 0 && (
               <div className="suggestList">
                 {originResults.map((p) => (
@@ -807,11 +1002,16 @@ export function PassengerView({
                     type="button"
                     className="suggestItem"
                     onClick={() => {
+                      const lbl =
+                        p.address && !p.address.includes(p.name)
+                          ? `${p.name}, ${p.address}`
+                          : p.address || p.name;
                       onSetOrigin({
                         lat: p.location.latitude,
                         lng: p.location.longitude,
-                        label: `${p.name} — ${p.address}`,
-                        accuracyMeters: null
+                        label: lbl,
+                        accuracyMeters: null,
+                        source: "manual"
                       });
                       setOriginResults([]);
                       setEditingOrigin(false);
@@ -830,17 +1030,33 @@ export function PassengerView({
       </div>
 
       <div>
-        <label className="fieldLabel" htmlFor="ruta-dest-input">
-          Destino
-        </label>
+        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 5 }}>
+          <label className="fieldLabel" htmlFor="ruta-dest-input" style={{ marginBottom: 0 }}>
+            Destino
+          </label>
+          <button
+            type="button"
+            className="ghostBtn"
+            style={{
+              padding: "3px 8px",
+              fontSize: 11,
+              background: mapPickTarget === "destination" ? "#0f172a" : "#f8fafc",
+              color: mapPickTarget === "destination" ? "#ffffff" : "#334155"
+            }}
+            onClick={() => onChangeMapPickTarget("destination")}
+          >
+            {mapPickTarget === "destination" ? "Toque en mapa: Destino" : "Elegir destino en mapa"}
+          </button>
+        </div>
+
         <div className="destBox">
           <input
             id="ruta-dest-input"
             className="destInput"
             value={destination && !destQuery ? destination.label : destQuery}
-            onChange={(e) => setDestQuery(e.target.value)}
-            onKeyDown={(e) => e.key === "Enter" && void handleSearchDest()}
-            placeholder="Establecimiento, calle y número o municipio…"
+            onChange={(e) => handleDestInputChange(e.target.value)}
+            onKeyDown={(e) => e.key === "Enter" && void handleSearchDestDirect()}
+            placeholder="Autocompletar calle y número o establecimiento…"
           />
           {(destQuery || destination) && (
             <button
@@ -849,6 +1065,7 @@ export function PassengerView({
               style={{ padding: "4px 8px" }}
               onClick={() => {
                 setDestQuery("");
+                setDestSuggestions([]);
                 setDestResults([]);
                 onSetDestination(null);
               }}
@@ -861,11 +1078,29 @@ export function PassengerView({
             className="ghostBtn"
             style={{ background: "#0f172a", color: "#ffffff", borderColor: "#0f172a" }}
             disabled={searchingDest}
-            onClick={() => void handleSearchDest()}
+            onClick={() => void handleSearchDestDirect()}
           >
             {searchingDest ? "…" : "Buscar"}
           </button>
         </div>
+
+        {destSuggestions.length > 0 && (
+          <div className="suggestList">
+            {destSuggestions.map((s) => (
+              <button
+                key={s.placeId}
+                type="button"
+                className="suggestItem"
+                onClick={() => void handlePickDestSuggestion(s)}
+              >
+                <div>
+                  <b>{s.mainText}</b>
+                  <small>{s.secondaryText}</small>
+                </div>
+              </button>
+            ))}
+          </div>
+        )}
 
         {destResults.length > 0 && (
           <div className="suggestList">
@@ -875,11 +1110,15 @@ export function PassengerView({
                 type="button"
                 className="suggestItem"
                 onClick={() => {
-                  const lbl = `${p.name} — ${p.address}`;
+                  const lbl =
+                    p.address && !p.address.includes(p.name)
+                      ? `${p.name}, ${p.address}`
+                      : p.address || p.name;
                   onSetDestination({
                     lat: p.location.latitude,
                     lng: p.location.longitude,
-                    label: lbl
+                    label: lbl,
+                    source: "manual"
                   });
                   setDestQuery(lbl);
                   setDestResults([]);
@@ -918,11 +1157,11 @@ export function PassengerView({
 
       {quoting && (
         <div style={{ fontSize: 12.5, fontWeight: 700, color: "#059669" }}>
-          Calculando distancia real por carretera con Google Routes ($15.00 MXN/km)…
+          Calculando ruta real por carretera con Google Routes ($15.00 MXN/km)…
         </div>
       )}
 
-      {quotes.length > 0 && selectedQuote && (
+      {quotes.length > 0 && selectedQuote && originConfirmed && destination && (
         <div
           style={{
             background: "#f8fafc",
@@ -936,7 +1175,7 @@ export function PassengerView({
           {quotes.length > 1 && (
             <div style={{ display: "grid", gap: 6 }}>
               <span className="fieldLabel" style={{ marginBottom: 0 }}>
-                Rutas disponibles ({quotes.length})
+                Rutas alternativas por carretera ({quotes.length})
               </span>
               {quotes.map((q, idx) => (
                 <button
@@ -955,8 +1194,9 @@ export function PassengerView({
                   }}
                 >
                   <span>
-                    Ruta {idx + 1}: {(q.distanceMeters / 1000).toFixed(2)} km ·{" "}
-                    {formatDurationLabel(q.duration)}
+                    Ruta {idx + 1}
+                    {q.description ? ` (${q.description})` : ""}:{" "}
+                    {(q.distanceMeters / 1000).toFixed(3)} km · {formatDurationLabel(q.duration)}
                   </span>
                   <b>${q.priceMxn.toFixed(2)} MXN</b>
                 </button>
@@ -1003,7 +1243,7 @@ export function PassengerView({
                 <b>{(selectedQuote.distanceMeters / 1000).toFixed(3)} km</b> ({selectedQuote.distanceMeters} m reales)
               </div>
               <div>
-                {formatDurationLabel(selectedQuote.duration)} · Tarifa única $15.00 MXN/km
+                {formatDurationLabel(selectedQuote.duration)} · $15.00 MXN/km sin redondear km
               </div>
             </div>
             <strong style={{ fontSize: 20, color: "#0f172a" }}>
@@ -1014,7 +1254,7 @@ export function PassengerView({
           <button
             type="button"
             className="btnPrimary"
-            disabled={requestingRide || !originReady}
+            disabled={requestingRide || !originConfirmed || !destination}
             onClick={() => void handleRequestRide()}
           >
             {requestingRide

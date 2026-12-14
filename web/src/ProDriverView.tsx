@@ -2,41 +2,18 @@ import { useEffect, useRef, useState } from "react";
 import { api, getAccessToken } from "./api";
 import type { AuthenticatedUser, DocumentItem, DriverStatus } from "./api";
 import { IneUploadSlot, LiveCameraModal } from "./CameraBox";
+import { buildGoogleMapsNavigationUrl, buildWazeNavigationUrl } from "./utils";
 
 type NavApp = "waze" | "gmaps";
 
 interface Props {
   user: AuthenticatedUser;
+  driverGps: { lat: number; lng: number } | null;
   onActivePolylineChange: (encoded: string) => void;
   onToast: (icon: string, title: string, body: string) => void;
 }
 
-function buildWazeHref(lat?: number, lng?: number, label?: string): string {
-  if (typeof lat === "number" && typeof lng === "number") {
-    return `https://waze.com/ul?ll=${lat}%2C${lng}&navigate=yes`;
-  }
-  return `https://waze.com/ul?q=${encodeURIComponent(label || "Puebla")}&navigate=yes`;
-}
-
-function buildGoogleMapsHref(
-  destLat?: number,
-  destLng?: number,
-  destLabel?: string,
-  origLat?: number,
-  origLng?: number
-): string {
-  const destParam =
-    typeof destLat === "number" && typeof destLng === "number"
-      ? `${destLat},${destLng}`
-      : encodeURIComponent(destLabel || "Puebla");
-  const origParam =
-    typeof origLat === "number" && typeof origLng === "number"
-      ? `&origin=${origLat},${origLng}`
-      : "";
-  return `https://www.google.com/maps/dir/?api=1${origParam}&destination=${destParam}&travelmode=driving`;
-}
-
-export function ProDriverView({ user, onActivePolylineChange, onToast }: Props) {
+export function ProDriverView({ user, driverGps, onActivePolylineChange, onToast }: Props) {
   const [applicationId, setApplicationId] = useState<string>(user.driverApplication?.id || "");
   const [driverStatus, setDriverStatus] = useState<DriverStatus>(
     user.driverApplication?.status || "documentation_incomplete"
@@ -121,7 +98,6 @@ export function ProDriverView({ user, onActivePolylineChange, onToast }: Props) 
     }
   };
 
-  // Sincronización periódica cada 5s sin solapamiento para conductores autorizados
   useEffect(() => {
     if (driverStatus !== "authorized") return;
 
@@ -162,7 +138,6 @@ export function ProDriverView({ user, onActivePolylineChange, onToast }: Props) 
     };
   }, [driverStatus, online]);
 
-  // Seguimiento GPS durante servicio activo (puente nativo Android + respaldo navegador cada 5s)
   useEffect(() => {
     if (!activeRide?.id || !["accepted", "in_progress"].includes(activeRide.status)) {
       try {
@@ -199,7 +174,6 @@ export function ProDriverView({ user, onActivePolylineChange, onToast }: Props) 
     };
   }, [activeRide?.id, activeRide?.status]);
 
-  // Chat privado del viaje cada 3s
   useEffect(() => {
     if (!activeRide?.id || !["accepted", "in_progress"].includes(activeRide.status)) {
       setMessages([]);
@@ -449,7 +423,7 @@ export function ProDriverView({ user, onActivePolylineChange, onToast }: Props) 
       </div>
 
       <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
-        <span style={{ fontSize: 12, fontWeight: 700, color: "#475569" }}>Navegador externo:</span>
+        <span style={{ fontSize: 12, fontWeight: 700, color: "#475569" }}>Navegador preferido:</span>
         <div style={{ display: "flex", gap: 6 }}>
           <button
             type="button"
@@ -543,13 +517,25 @@ export function ProDriverView({ user, onActivePolylineChange, onToast }: Props) 
           <div style={{ fontSize: 13, color: "#334155", display: "grid", gap: 4 }}>
             <div>
               <b>Origen:</b> {activeRide.origin_label}
+              {typeof activeRide.origin_lat === "number" && typeof activeRide.origin_lng === "number" && (
+                <div style={{ fontSize: 11, color: "#64748b" }}>
+                  Coord. origen: {activeRide.origin_lat.toFixed(5)}, {activeRide.origin_lng.toFixed(5)}
+                </div>
+              )}
             </div>
             <div>
               <b>Destino:</b> {activeRide.destination_label}
+              {typeof activeRide.destination_lat === "number" &&
+                typeof activeRide.destination_lng === "number" && (
+                  <div style={{ fontSize: 11, color: "#64748b" }}>
+                    Coord. destino: {activeRide.destination_lat.toFixed(5)},{" "}
+                    {activeRide.destination_lng.toFixed(5)}
+                  </div>
+                )}
             </div>
             <div>
-              <b>Distancia:</b> {((activeRide.route_meters || 0) / 1000).toFixed(2)} km ·{" "}
-              <b>{activeRide.passenger_count || 1}</b> pasajero(s)
+              <b>Distancia carretera:</b> {((activeRide.route_meters || 0) / 1000).toFixed(3)} km (
+              {activeRide.route_meters} m) · <b>{activeRide.passenger_count || 1}</b> pasajero(s)
             </div>
           </div>
 
@@ -557,56 +543,62 @@ export function ProDriverView({ user, onActivePolylineChange, onToast }: Props) 
             <div className="navGrid">
               <a
                 className={navPref === "waze" ? "wazeBtn pref" : "wazeBtn"}
-                href={buildWazeHref(
-                  activeRide.origin_lat,
-                  activeRide.origin_lng,
-                  activeRide.origin_label
-                )}
+                href={buildWazeNavigationUrl({
+                  destinationLat: activeRide.origin_lat,
+                  destinationLng: activeRide.origin_lng,
+                  destinationLabel: activeRide.origin_label,
+                  originLat: driverGps?.lat,
+                  originLng: driverGps?.lng
+                })}
                 target={isNative ? undefined : "_blank"}
                 rel="noreferrer"
               >
-                Waze (Origen)
+                Abrir Waze (Origen)
               </a>
               <a
                 className={navPref === "gmaps" ? "gmapsBtn pref" : "gmapsBtn"}
-                href={buildGoogleMapsHref(
-                  activeRide.origin_lat,
-                  activeRide.origin_lng,
-                  activeRide.origin_label
-                )}
+                href={buildGoogleMapsNavigationUrl({
+                  destinationLat: activeRide.origin_lat,
+                  destinationLng: activeRide.origin_lng,
+                  destinationLabel: activeRide.origin_label,
+                  originLat: driverGps?.lat,
+                  originLng: driverGps?.lng
+                })}
                 target={isNative ? undefined : "_blank"}
                 rel="noreferrer"
               >
-                Maps (Origen)
+                Google Maps (Origen)
               </a>
             </div>
           ) : (
             <div className="navGrid">
               <a
                 className={navPref === "waze" ? "wazeBtn pref" : "wazeBtn"}
-                href={buildWazeHref(
-                  activeRide.destination_lat,
-                  activeRide.destination_lng,
-                  activeRide.destination_label
-                )}
+                href={buildWazeNavigationUrl({
+                  originLat: activeRide.origin_lat,
+                  originLng: activeRide.origin_lng,
+                  destinationLat: activeRide.destination_lat,
+                  destinationLng: activeRide.destination_lng,
+                  destinationLabel: activeRide.destination_label
+                })}
                 target={isNative ? undefined : "_blank"}
                 rel="noreferrer"
               >
-                Waze (Destino)
+                Abrir Waze (Destino)
               </a>
               <a
                 className={navPref === "gmaps" ? "gmapsBtn pref" : "gmapsBtn"}
-                href={buildGoogleMapsHref(
-                  activeRide.destination_lat,
-                  activeRide.destination_lng,
-                  activeRide.destination_label,
-                  activeRide.origin_lat,
-                  activeRide.origin_lng
-                )}
+                href={buildGoogleMapsNavigationUrl({
+                  originLat: activeRide.origin_lat,
+                  originLng: activeRide.origin_lng,
+                  destinationLat: activeRide.destination_lat,
+                  destinationLng: activeRide.destination_lng,
+                  destinationLabel: activeRide.destination_label
+                })}
                 target={isNative ? undefined : "_blank"}
                 rel="noreferrer"
               >
-                Maps (Destino)
+                Google Maps (Destino)
               </a>
             </div>
           )}
@@ -723,7 +715,7 @@ export function ProDriverView({ user, onActivePolylineChange, onToast }: Props) 
                 }}
               >
                 <span style={{ fontSize: 12, fontWeight: 800, color: "#059669" }}>
-                  {((r.route_meters || 0) / 1000).toFixed(2)} km · {r.passenger_count || 1} pasajero(s)
+                  {((r.route_meters || 0) / 1000).toFixed(3)} km · {r.passenger_count || 1} pasajero(s)
                 </span>
                 <strong style={{ fontSize: 17, color: "#0f172a" }}>
                   ${Number(r.quoted_price_mxn).toFixed(2)} MXN
