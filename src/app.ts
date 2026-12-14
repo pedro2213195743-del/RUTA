@@ -3,6 +3,7 @@ import helmet from "helmet";
 import cors from "cors";
 import { env } from "./config.js";
 import { pool } from "./db.js";
+import { APP_VERSION } from "./domain.js";
 import { authenticate, requireAdmin, requireDriver } from "./auth.js";
 import { asyncHandler } from "./http.js";
 import { adminDrivers, driverDocuments } from "./routes/adminDrivers.js";
@@ -44,7 +45,7 @@ export function createApp() {
   const healthPayload = () => ({
     status: "ok",
     service: "ruta-api",
-    version: "26.0.0",
+    version: APP_VERSION,
     timestamp: new Date().toISOString()
   });
 

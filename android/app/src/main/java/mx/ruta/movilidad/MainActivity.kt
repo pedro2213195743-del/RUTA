@@ -16,6 +16,7 @@ import android.os.Build
 import android.os.Bundle
 import android.provider.MediaStore
 import android.util.Base64
+import android.view.WindowManager
 import android.webkit.GeolocationPermissions
 import android.webkit.JavascriptInterface
 import android.webkit.PermissionRequest
@@ -23,6 +24,7 @@ import android.webkit.ValueCallback
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
+import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.FrameLayout
@@ -34,8 +36,8 @@ import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import androidx.webkit.WebViewAssetLoader
-import java.io.ByteArrayOutputStream
 import org.json.JSONObject
+import java.io.ByteArrayOutputStream
 
 class MainActivity : AppCompatActivity() {
     private lateinit var webView: WebView
@@ -45,6 +47,9 @@ class MainActivity : AppCompatActivity() {
     private var pendingWebCameraReq: PermissionRequest? = null
     private var pendingNativeCameraFront: Boolean? = null
     private var locationManager: LocationManager? = null
+
+    @Volatile
+    private var currentMainFrameTrusted: Boolean = true
 
     private val nativeLocationListener = LocationListener { location ->
         pushLocationToWeb(location)
@@ -121,6 +126,31 @@ class MainActivity : AppCompatActivity() {
         fileCallback = null
     }
 
+    internal fun isTrustedWebOrigin(rawUrl: String?): Boolean {
+        if (rawUrl.isNullOrBlank()) return false
+        val uri = runCatching { Uri.parse(rawUrl) }.getOrNull() ?: return false
+        if (uri.scheme?.lowercase() != "https") return false
+        if (uri.host == WebViewAssetLoader.DEFAULT_DOMAIN) return true
+        val configuredWeb = BuildConfig.RUTA_WEB_URL
+        if (!configuredWeb.contains(".invalid")) {
+            val baseHost = runCatching { Uri.parse(configuredWeb).host }.getOrNull()
+            if (!baseHost.isNullOrBlank() && uri.host.equals(baseHost, ignoreCase = true)) {
+                return true
+            }
+        }
+        return false
+    }
+
+    private fun applyPrivacyScreen(enabled: Boolean) {
+        runOnUiThread {
+            if (enabled) {
+                window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+            } else {
+                window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
+            }
+        }
+    }
+
     private fun launchHardwareCameraOnly(front: Boolean) {
         try {
             val intent = Intent(MediaStore.ACTION_IMAGE_CAPTURE).apply {
@@ -147,7 +177,9 @@ class MainActivity : AppCompatActivity() {
     inner class RutaCameraBridge {
         @JavascriptInterface
         fun captureLiveOnly(front: Boolean): Boolean {
+            if (!currentMainFrameTrusted) return false
             runOnUiThread {
+                if (!isTrustedWebOrigin(webView.url)) return@runOnUiThread
                 if (ContextCompat.checkSelfPermission(this@MainActivity, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) {
                     launchHardwareCameraOnly(front)
                 } else {
@@ -185,17 +217,23 @@ class MainActivity : AppCompatActivity() {
             if (lm.isProviderEnabled(LocationManager.GPS_PROVIDER)) {
                 lm.requestLocationUpdates(LocationManager.GPS_PROVIDER, 3000L, 5f, nativeLocationListener)
             }
-        } catch (_: Exception) { }
+        } catch (_: Exception) {
+        }
     }
 
     private fun pushLocationToWeb(loc: Location) {
-        if (!::webView.isInitialized) return
-        val js = "window.__onRutaNativeLocation && window.__onRutaNativeLocation(${loc.latitude}, ${loc.longitude});"
+        if (!::webView.isInitialized || !currentMainFrameTrusted) return
+        val accuracy = if (loc.hasAccuracy()) loc.accuracy else -1f
+        val js = "window.__onRutaNativeLocation && window.__onRutaNativeLocation(${loc.latitude}, ${loc.longitude}, $accuracy);"
         webView.post { webView.evaluateJavascript(js, null) }
     }
 
+    @SuppressLint("SetJavaScriptEnabled")
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+
+        // Bloquear inspección remota USB de WebView (tokens/INE) en compilaciones Release
+        WebView.setWebContentsDebuggingEnabled(BuildConfig.DEBUG)
 
         val assetLoader = WebViewAssetLoader.Builder()
             .addPathHandler("/assets/", WebViewAssetLoader.AssetsPathHandler(this))
@@ -222,24 +260,44 @@ class MainActivity : AppCompatActivity() {
             isAppearanceLightNavigationBars = true
         }
 
+        // Compatibilidad completa con Android 15 (SDK 35) incluyendo barras del sistema, notch y teclado (IME)
         ViewCompat.setOnApplyWindowInsetsListener(rootContainer) { view, windowInsets ->
             val insets = windowInsets.getInsets(
-                WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout()
+                WindowInsetsCompat.Type.systemBars() or
+                    WindowInsetsCompat.Type.displayCutout() or
+                    WindowInsetsCompat.Type.ime()
             )
             view.setPadding(insets.left, insets.top, insets.right, insets.bottom)
             WindowInsetsCompat.CONSUMED
         }
 
-        webView.settings.javaScriptEnabled = true
+        webView.settings.apply {
+            javaScriptEnabled = true
+            domStorageEnabled = true
+            setGeolocationEnabled(true)
+            mediaPlaybackRequiresUserGesture = false
+            allowFileAccess = false
+            allowContentAccess = true
+            javaScriptCanOpenWindowsAutomatically = false
+            setSupportMultipleWindows(false)
+            mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
+            saveFormData = false
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                safeBrowsingEnabled = true
+            }
+        }
+
         val apiBase = BuildConfig.RUTA_API_BASE
-        webView.addJavascriptInterface(RutaNativeBridge(this, apiBase), "RutaNative")
+        webView.addJavascriptInterface(
+            RutaNativeBridge(
+                context = this,
+                defaultApiBase = apiBase,
+                isTrustedCaller = { currentMainFrameTrusted },
+                onSetPrivacyScreen = { enabled -> applyPrivacyScreen(enabled) }
+            ),
+            "RutaNative"
+        )
         webView.addJavascriptInterface(RutaCameraBridge(), "RutaCamera")
-        webView.settings.domStorageEnabled = true
-        webView.settings.setGeolocationEnabled(true)
-        webView.settings.mediaPlaybackRequiresUserGesture = false
-        webView.settings.allowFileAccess = false
-        webView.settings.allowContentAccess = true
-        webView.settings.javaScriptCanOpenWindowsAutomatically = false
 
         webView.webViewClient = object : WebViewClient() {
             override fun shouldInterceptRequest(
@@ -249,20 +307,41 @@ class MainActivity : AppCompatActivity() {
                 return assetLoader.shouldInterceptRequest(request.url)
             }
 
+            override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
+                currentMainFrameTrusted = isTrustedWebOrigin(url)
+                super.onPageStarted(view, url, favicon)
+            }
+
             override fun onPageFinished(view: WebView?, url: String?) {
+                currentMainFrameTrusted = isTrustedWebOrigin(url)
                 super.onPageFinished(view, url)
-                if (hasLocationPermission()) startNativeLocationUpdates()
+                if (currentMainFrameTrusted && hasLocationPermission()) {
+                    startNativeLocationUpdates()
+                }
             }
 
             override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
-                if (!request.isForMainFrame) return false
                 val uri = request.url
-                if (uri.scheme == "https" && uri.host == WebViewAssetLoader.DEFAULT_DOMAIN) return false
-                val base = Uri.parse(BuildConfig.RUTA_WEB_URL)
-                val sameHost = !BuildConfig.RUTA_WEB_URL.contains(".invalid") && uri.scheme == "https" && uri.host == base.host
-                if (sameHost) return false
-                if (uri.scheme == "https" || uri.scheme == "tel" || uri.scheme == "mailto") {
-                    try { startActivity(Intent(Intent.ACTION_VIEW, uri)) } catch (_: Exception) { }
+                val scheme = uri.scheme?.lowercase().orEmpty()
+                if (isTrustedWebOrigin(uri.toString())) {
+                    if (request.isForMainFrame) {
+                        currentMainFrameTrusted = true
+                    }
+                    return false
+                }
+                // Evitar que iframes/subframes carguen orígenes externos con acceso a JavascriptInterface
+                if (!request.isForMainFrame) {
+                    return true
+                }
+                if (
+                    scheme == "https" ||
+                    scheme == "tel" ||
+                    scheme == "mailto" ||
+                    scheme == "waze" ||
+                    scheme == "geo" ||
+                    scheme == "google.navigation"
+                ) {
+                    runCatching { startActivity(Intent(Intent.ACTION_VIEW, uri)) }
                     return true
                 }
                 return true
@@ -272,8 +351,9 @@ class MainActivity : AppCompatActivity() {
         webView.webChromeClient = object : WebChromeClient() {
             override fun onPermissionRequest(request: PermissionRequest) {
                 runOnUiThread {
+                    val reqOrigin = request.origin?.toString()
                     val wantsVideo = request.resources.contains(PermissionRequest.RESOURCE_VIDEO_CAPTURE)
-                    if (!wantsVideo) {
+                    if (!wantsVideo || !isTrustedWebOrigin(reqOrigin)) {
                         request.deny()
                         return@runOnUiThread
                     }
@@ -290,6 +370,10 @@ class MainActivity : AppCompatActivity() {
                 origin: String,
                 callback: GeolocationPermissions.Callback
             ) {
+                if (!isTrustedWebOrigin(origin)) {
+                    callback.invoke(origin, false, false)
+                    return
+                }
                 if (hasLocationPermission()) {
                     callback.invoke(origin, true, false)
                     startNativeLocationUpdates()
@@ -305,6 +389,10 @@ class MainActivity : AppCompatActivity() {
                 callback: ValueCallback<Array<Uri>>,
                 params: FileChooserParams
             ): Boolean {
+                if (!currentMainFrameTrusted) {
+                    callback.onReceiveValue(null)
+                    return false
+                }
                 fileCallback?.onReceiveValue(null)
                 fileCallback = callback
                 val intent = Intent(Intent.ACTION_GET_CONTENT).apply {
@@ -327,16 +415,22 @@ class MainActivity : AppCompatActivity() {
             this,
             object : OnBackPressedCallback(true) {
                 override fun handleOnBackPressed() {
-                    if (::webView.isInitialized && webView.canGoBack()) webView.goBack()
-                    else { isEnabled = false; onBackPressedDispatcher.onBackPressed() }
+                    if (::webView.isInitialized && webView.canGoBack()) {
+                        webView.goBack()
+                    } else {
+                        isEnabled = false
+                        onBackPressedDispatcher.onBackPressed()
+                    }
                 }
             }
         )
 
-        val localScheme = "https" + "://"
+        val localEntryUrl = "https://${WebViewAssetLoader.DEFAULT_DOMAIN}/assets/www/index.html"
         if (BuildConfig.RUTA_WEB_URL.contains(".invalid")) {
-            webView.loadUrl(localScheme + WebViewAssetLoader.DEFAULT_DOMAIN + "/assets/www/index.html")
+            currentMainFrameTrusted = true
+            webView.loadUrl(localEntryUrl)
         } else {
+            currentMainFrameTrusted = isTrustedWebOrigin(BuildConfig.RUTA_WEB_URL)
             webView.loadUrl(BuildConfig.RUTA_WEB_URL)
         }
 
@@ -355,13 +449,18 @@ class MainActivity : AppCompatActivity() {
         ) {
             perms.add(Manifest.permission.POST_NOTIFICATIONS)
         }
-        if (perms.isNotEmpty()) startupPermissions.launch(perms.toTypedArray())
-        else startNativeLocationUpdates()
+        if (perms.isNotEmpty()) {
+            startupPermissions.launch(perms.toTypedArray())
+        } else {
+            startNativeLocationUpdates()
+        }
     }
 
     override fun onDestroy() {
         runCatching { locationManager?.removeUpdates(nativeLocationListener) }
-        if (::webView.isInitialized) webView.destroy()
+        if (::webView.isInitialized) {
+            webView.destroy()
+        }
         super.onDestroy()
     }
 }

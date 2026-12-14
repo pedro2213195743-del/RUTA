@@ -1,6 +1,6 @@
 {
   "name": "ruta-admin-web",
-  "version": "26.1.0",
+  "version": "35.0.0",
   "private": true,
   "type": "module",
   "scripts": {

@@ -1,9 +1,33 @@
+# Entornos y secretos locales (jamás subir credenciales reales)
 .env
 .env.*
 !.env.example
 !.env.docker.example
+web/.env
+web/.env.*
+!web/.env.example
+
+# Llaves de firma Android, certificados privados y cuentas de servicio
+*.jks
+*.keystore
+*.p12
+*.pfx
+*.pem
+*.key
+*service-account*.json
+*firebase-adminsdk*.json
+android/ruta.properties
+android/local.properties
+android/app/google-services.json
+
+# Artefactos de compilación y dependencias
 node_modules/
 dist/
+dist-release/
 web/node_modules/
 web/dist/
+android/.gradle/
+android/build/
+android/app/build/
+android/app/src/main/assets/www/
 *.log

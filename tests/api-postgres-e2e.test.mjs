@@ -1,24 +1,46 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import crypto from "node:crypto";
 
-// Configura variables mínimas seguras de prueba antes de cargar dist/app.js
-process.env.DATABASE_URL ||= "postgres://ruta:ruta_ci_password@127.0.0.1:5432/ruta_ci";
+// En Node 18 expone WebCrypto global si aún no está definido para jose@6
+if (!globalThis.crypto) {
+  globalThis.crypto = crypto.webcrypto;
+}
+
+if (!process.env.DATABASE_URL) {
+  throw new Error("Define DATABASE_URL apuntando a una base PostgreSQL de pruebas descartable.");
+}
+
 process.env.S3_REGION ||= "us-east-1";
 process.env.S3_BUCKET ||= "ruta-private-documents";
-process.env.AUTH_JWT_SECRET ||= "ruta_ci_test_secret_at_least_43_characters_long_ok_2026";
+process.env.AUTH_JWT_SECRET ||= crypto.randomBytes(48).toString("base64url");
 process.env.AUTH_JWT_ISSUER ||= "https://auth.ruta.test";
 process.env.AUTH_JWT_AUDIENCE ||= "ruta-api";
 process.env.TWILIO_ACCOUNT_SID ||= "AC00000000000000000000000000000000";
-process.env.TWILIO_AUTH_TOKEN ||= "ci_dummy_twilio_token";
+process.env.TWILIO_AUTH_TOKEN ||= crypto.randomBytes(24).toString("hex");
 process.env.TWILIO_VERIFY_SERVICE_SID ||= "VA00000000000000000000000000000000";
 process.env.CORS_ORIGINS ||= "https://ruta-web.netlify.app";
 process.env.APP_PUBLIC_URL ||= "https://api.ruta.test";
 
 const { createApp } = await import("../dist/app.js");
+const { APP_VERSION } = await import("../dist/domain.js");
 const { issueAccessToken } = await import("../dist/auth.js");
 const { pool } = await import("../dist/db.js");
 
-test("Flujo integral HTTP + PostgreSQL 16 (salud, CORS, revocación JWT, viaje completo, GPS, chat, SOS, calificaciones y reportes)", async (t) => {
+function formatIsoDateInTimeZone(date, timeZone) {
+  const parts = new Intl.DateTimeFormat("en-US", {
+    timeZone,
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit"
+  }).formatToParts(date);
+  const year = parts.find((p) => p.type === "year")?.value;
+  const month = parts.find((p) => p.type === "month")?.value;
+  const day = parts.find((p) => p.type === "day")?.value;
+  return `${year}-${month}-${day}`;
+}
+
+test("Flujo integral HTTP + PostgreSQL (salud, versión alineada, CORS, revocación JWT, viaje completo, GPS, chat, SOS, calificaciones y reportes)", async (t) => {
   const app = createApp();
   const server = await new Promise((resolve) => {
     const s = app.listen(0, "127.0.0.1", () => resolve(s));
@@ -26,17 +48,25 @@ test("Flujo integral HTTP + PostgreSQL 16 (salud, CORS, revocación JWT, viaje c
   const { port } = server.address();
   const baseUrl = `http://127.0.0.1:${port}`;
 
+  const createdUserIds = [];
+
   t.after(async () => {
+    if (createdUserIds.length > 0) {
+      await pool
+        .query("DELETE FROM users WHERE id = ANY($1::uuid[])", [createdUserIds])
+        .catch(() => {});
+    }
     await new Promise((resolve) => server.close(resolve));
     await pool.end();
   });
 
-  // 1. Health & readiness
+  // 1. Health, readiness & aligned version
   const healthRes = await fetch(`${baseUrl}/api/health/ready`);
   assert.equal(healthRes.status, 200);
   const healthBody = await healthRes.json();
   assert.equal(healthBody.status, "ok");
   assert.equal(healthBody.database, "connected");
+  assert.equal(healthBody.version, APP_VERSION);
 
   // 2. CORS origin check (403 on unauthorized origin, 200 on allowed origin)
   const badOriginRes = await fetch(`${baseUrl}/api/health`, {
@@ -49,7 +79,12 @@ test("Flujo integral HTTP + PostgreSQL 16 (salud, CORS, revocación JWT, viaje c
   });
   assert.equal(okOriginRes.status, 200);
 
-  // 3. Provisionar cuentas aisladas (pasajero, conductor, admin) en PostgreSQL
+  // 3. Provisionar cuentas aisladas e idempotentes en PostgreSQL
+  const randSuffix = String(crypto.randomInt(1000000, 8999999));
+  const phone1 = `+52221${randSuffix}`;
+  const phone2 = `+52222${randSuffix}`;
+  const phone3 = `+52223${randSuffix}`;
+
   const passengerUser = (
     await pool.query("INSERT INTO users(full_name) VALUES('Pasajero E2E') RETURNING id")
   ).rows[0].id;
@@ -59,13 +94,14 @@ test("Flujo integral HTTP + PostgreSQL 16 (salud, CORS, revocación JWT, viaje c
   const adminUser = (
     await pool.query("INSERT INTO users(full_name) VALUES('Admin E2E') RETURNING id")
   ).rows[0].id;
+  createdUserIds.push(passengerUser, driverUser, adminUser);
 
   await pool.query(
     `INSERT INTO auth_phone_identities(user_id, phone_e164, role, is_active) VALUES
-      ($1, '+522210000001', 'passenger', TRUE),
-      ($2, '+522210000002', 'driver', TRUE),
-      ($3, '+522210000003', 'admin', TRUE)`,
-    [passengerUser, driverUser, adminUser]
+      ($1, $4, 'passenger', TRUE),
+      ($2, $5, 'driver', TRUE),
+      ($3, $6, 'admin', TRUE)`,
+    [passengerUser, driverUser, adminUser, phone1, phone2, phone3]
   );
 
   const passengerToken = await issueAccessToken(passengerUser, "passenger");
@@ -94,11 +130,9 @@ test("Flujo integral HTTP + PostgreSQL 16 (salud, CORS, revocación JWT, viaje c
   assert.equal(createdApp.status, 201);
   const applicationId = createdApp.data.applicationId;
 
-  // Conductor aún no autorizado no puede ver viajes disponibles
   const unauthDriverRides = await apiCall("/api/driver/rides/available", driverToken);
   assert.equal(unauthDriverRides.status, 403);
 
-  // Insertar metadatos de documentos frente y reverso para probar flujo de verificación y aprobación
   const docFront = (
     await pool.query(
       `INSERT INTO driver_documents(application_id, document_type, storage_key, mime_type, file_size_bytes)
@@ -114,7 +148,6 @@ test("Flujo integral HTTP + PostgreSQL 16 (salud, CORS, revocación JWT, viaje c
     )
   ).rows[0].id;
 
-  // Si un documento requiere corrección y el otro se aprueba, la solicitud permanece en correction_required
   const v1 = await apiCall(`/api/admin/drivers/documents/${docFront}/verify`, adminToken, "POST", {
     decision: "correction_required"
   });
@@ -127,7 +160,6 @@ test("Flujo integral HTTP + PostgreSQL 16 (salud, CORS, revocación JWT, viaje c
   assert.equal(v2.status, 200);
   assert.equal(v2.data.applicationStatus, "correction_required");
 
-  // Ahora se aprueba también el frente -> ambos aprobados -> autorización administrativa exitosa
   const v3 = await apiCall(`/api/admin/drivers/documents/${docFront}/verify`, adminToken, "POST", {
     decision: "approved"
   });
@@ -153,7 +185,7 @@ test("Flujo integral HTTP + PostgreSQL 16 (salud, CORS, revocación JWT, viaje c
     await pool.query(
       `INSERT INTO route_quotes(user_id, origin_label, destination_label, origin_lat, origin_lng,
          destination_lat, destination_lng, route_polyline, route_meters, price_mxn, expires_at)
-       VALUES($1, 'Catedral de Puebla', 'Angelópolis', 19.0428, -98.1985, 19.0163, -98.2314, '_p~iF~ps|U_ulLnnqC', 4500, 67.50, NOW() + INTERVAL '10 minutes')
+       VALUES($1, 'San Bernabé Temoxtitla', 'Angelópolis', 18.9692, -98.2481, 19.0163, -98.2314, '_p~iF~ps|U_ulLnnqC', 4500, 67.50, NOW() + INTERVAL '10 minutes')
        RETURNING id`,
       [passengerUser]
     )
@@ -163,7 +195,7 @@ test("Flujo integral HTTP + PostgreSQL 16 (salud, CORS, revocación JWT, viaje c
     await pool.query(
       `INSERT INTO route_quotes(user_id, origin_label, destination_label, origin_lat, origin_lng,
          destination_lat, destination_lng, route_polyline, route_meters, price_mxn, expires_at)
-       VALUES($1, 'Catedral de Puebla', 'CAPU', 19.0428, -98.1985, 19.0748, -98.2045, '_p~iF~ps|U_ulLnnqC', 5000, 75.00, NOW() + INTERVAL '10 minutes')
+       VALUES($1, 'San Bernabé Temoxtitla', 'CAPU', 18.9692, -98.2481, 19.0748, -98.2045, '_p~iF~ps|U_ulLnnqC', 5000, 75.00, NOW() + INTERVAL '10 minutes')
        RETURNING id`,
       [passengerUser]
     )
@@ -176,7 +208,6 @@ test("Flujo integral HTTP + PostgreSQL 16 (salud, CORS, revocación JWT, viaje c
   assert.equal(createdRide.status, 201);
   const rideId = createdRide.data.id;
 
-  // Segundo viaje activo del mismo pasajero debe rechazarse con 409 y devolver activeRideId
   const duplicateRide = await apiCall("/api/rides", passengerToken, "POST", {
     quoteId: quoteId2,
     passengerCount: 1
@@ -184,12 +215,11 @@ test("Flujo integral HTTP + PostgreSQL 16 (salud, CORS, revocación JWT, viaje c
   assert.equal(duplicateRide.status, 409);
   assert.equal(duplicateRide.data.activeRideId, rideId);
 
-  // Recuperación de viaje activo del pasajero desde servidor
   const activePassenger = await apiCall("/api/passenger/rides/active", passengerToken);
   assert.equal(activePassenger.status, 200);
   assert.equal(activePassenger.data.ride.id, rideId);
 
-  // 7. Ciclo completo del conductor: aceptar -> GPS -> llegada -> iniciar -> chat -> compartir -> SOS -> finalizar -> calificar
+  // 7. Ciclo completo del conductor
   const availList = await apiCall("/api/driver/rides/available", driverToken);
   assert.equal(availList.status, 200);
   assert.ok(availList.data.rides.some((r) => r.id === rideId));
@@ -197,7 +227,6 @@ test("Flujo integral HTTP + PostgreSQL 16 (salud, CORS, revocación JWT, viaje c
   const acceptedRide = await apiCall(`/api/driver/rides/${rideId}/accept`, driverToken, "POST", {});
   assert.equal(acceptedRide.status, 200);
 
-  // No permite iniciar sin llegada previa
   const prematureStart = await apiCall(
     `/api/driver/rides/${rideId}/start`,
     driverToken,
@@ -206,32 +235,29 @@ test("Flujo integral HTTP + PostgreSQL 16 (salud, CORS, revocación JWT, viaje c
   );
   assert.equal(prematureStart.status, 409);
 
-  // Publicación GPS + rate limit de 3 segundos
   const gps1 = await apiCall(`/api/rides/${rideId}/location`, driverToken, "POST", {
-    latitude: 19.04,
-    longitude: -98.2
+    latitude: 18.9695,
+    longitude: -98.2479
   });
   assert.equal(gps1.status, 201);
 
   const gps2 = await apiCall(`/api/rides/${rideId}/location`, driverToken, "POST", {
-    latitude: 19.041,
-    longitude: -98.201
+    latitude: 18.9701,
+    longitude: -98.2471
   });
   assert.equal(gps2.status, 429);
 
   const passengerLoc = await apiCall(`/api/rides/${rideId}/location`, passengerToken);
   assert.equal(passengerLoc.status, 200);
-  assert.equal(passengerLoc.data.location.latitude, 19.04);
+  assert.equal(passengerLoc.data.location.latitude, 18.9695);
   assert.equal("user_id" in passengerLoc.data.location, false);
 
-  // Llegada e inicio
   const arrived = await apiCall(`/api/driver/rides/${rideId}/arrived`, driverToken, "POST", {});
   assert.equal(arrived.status, 200);
 
   const started = await apiCall(`/api/driver/rides/${rideId}/start`, driverToken, "POST", {});
   assert.equal(started.status, 200);
 
-  // Chat privado
   const msgSent = await apiCall(`/api/rides/${rideId}/messages`, passengerToken, "POST", {
     body: "Estoy afuera de la entrada principal."
   });
@@ -242,7 +268,6 @@ test("Flujo integral HTTP + PostgreSQL 16 (salud, CORS, revocación JWT, viaje c
   assert.equal(msgList.data.messages.length, 1);
   assert.equal(msgList.data.messages[0].is_mine, false);
 
-  // Enlace público compartido y revocación
   const shared = await apiCall(`/api/rides/${rideId}/share`, passengerToken, "POST", {});
   assert.equal(shared.status, 201);
   const sharePath = new URL(shared.data.url).pathname;
@@ -259,15 +284,13 @@ test("Flujo integral HTTP + PostgreSQL 16 (salud, CORS, revocación JWT, viaje c
   const pubAfterRevoke = await fetch(`${baseUrl}${sharePath}`);
   assert.equal(pubAfterRevoke.status, 404);
 
-  // Alerta SOS y ventana anti-rebote
   const sos1 = await apiCall(`/api/rides/${rideId}/sos`, passengerToken, "POST", {
-    location: { latitude: 19.03, longitude: -98.21 }
+    location: { latitude: 18.99, longitude: -98.24 }
   });
   assert.equal(sos1.status, 201);
   const sos2 = await apiCall(`/api/rides/${rideId}/sos`, passengerToken, "POST", {});
   assert.equal(sos2.status, 429);
 
-  // Finalización y calificaciones recíprocas
   const completed = await apiCall(`/api/driver/rides/${rideId}/complete`, driverToken, "POST", {});
   assert.equal(completed.status, 200);
 
@@ -283,21 +306,19 @@ test("Flujo integral HTTP + PostgreSQL 16 (salud, CORS, revocación JWT, viaje c
   });
   assert.equal(dupRate.status, 409);
 
-  // 8. Panel administrativo y reportes America/Mexico_City
+  // 8. Panel administrativo y reportes America/Mexico_City (independiente de small-icu / full-icu)
   const dash = await apiCall("/api/admin/drivers/dashboard/summary", adminToken);
   assert.equal(dash.status, 200);
   assert.ok(dash.data.rides.completed_today >= 1);
 
-  const todayMx = new Intl.DateTimeFormat("en-CA", {
-    timeZone: "America/Mexico_City"
-  }).format(new Date());
+  const todayMx = formatIsoDateInTimeZone(new Date(), "America/Mexico_City");
   const report = await apiCall(
     `/api/admin/drivers/reports?from=${todayMx}&to=${todayMx}&groupBy=day`,
     adminToken
   );
   assert.equal(report.status, 200);
   assert.ok(Number(report.data.totals.completed) >= 1);
-  assert.equal(Number(report.data.totals.gross_driver_fare_mxn), 67.5);
+  assert.ok(Number(report.data.totals.gross_driver_fare_mxn) >= 67.5);
 
   // 9. Revocación inmediata de sesión (v15)
   await pool.query("UPDATE auth_phone_identities SET is_active=FALSE WHERE user_id=$1", [

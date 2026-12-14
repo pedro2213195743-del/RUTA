@@ -53,8 +53,6 @@ test("Tarifa RUTA ($15 MXN/km) coincide con redondeo exacto en centavos sin deri
 
   for (let m = 1; m <= 2000; m++) {
     const jsPrice = priceForMeters(m);
-    // Equivalente decimal exacto de ROUND(m * 0.015, 2) en PostgreSQL para enteros positivos:
-    // m * 15 milésimas => redondear a centésimas (half-up)
     const thousandths = m * 15;
     const cents = Math.floor((thousandths + 5) / 10);
     assert.equal(Math.round(jsPrice * 100), cents, `Discrepancia en ${m} metros`);
@@ -118,7 +116,6 @@ test("Frontend utils: decodificación de polilínea, proyección SVG, duraciones
     sanitizeCsvCell
   } = await loadWebUtilsModule();
 
-  // Polilínea clásica de referencia Google: (38.5, -120.2), (40.7, -120.95), (43.252, -126.453)
   const pts = decodePolyline("_p~iF~ps|U_ulLnnqC_mqNvxq`@");
   assert.equal(pts.length, 3);
   assert.ok(Math.abs(pts[0][0] - 38.5) < 1e-4);
@@ -132,7 +129,6 @@ test("Frontend utils: decodificación de polilínea, proyección SVG, duraciones
   assert.equal(formatDurationLabel("4500s"), "1 h 15 min");
   assert.equal(formatDurationLabel("15s"), "1 min");
 
-  // Neutralización de fórmulas CSV en Excel
   assert.equal(sanitizeCsvCell("=1+1"), `"'=1+1"`);
   assert.equal(sanitizeCsvCell("  +CMD|' /C calc'!A0"), `"'  +CMD|' /C calc'!A0"`);
   assert.equal(sanitizeCsvCell("@SUM(A1:A5)"), `"'@SUM(A1:A5)"`);
@@ -153,4 +149,152 @@ test("Integridad estructural de migraciones SQL (000 a 017) y configuración CI/
   assert.match(netlifyToml, /base\s*=\s*"web"/);
   assert.match(netlifyToml, /publish\s*=\s*"dist"/);
   assert.match(netlifyToml, /X-Content-Type-Options\s*=\s*"nosniff"/);
+});
+
+test("Fase 2 — Alineación estricta de versiones entre Backend, Frontend, Android y CI", async () => {
+  const { APP_VERSION } = await loadDomainModule();
+  const rootPkg = JSON.parse(fs.readFileSync(path.join(rootDir, "package.json"), "utf8"));
+  const webPkg = JSON.parse(fs.readFileSync(path.join(rootDir, "web", "package.json"), "utf8"));
+  const webHtml = fs.readFileSync(path.join(rootDir, "web", "index.html"), "utf8");
+  const gradleKts = fs.readFileSync(
+    path.join(rootDir, "android", "app", "build.gradle.kts"),
+    "utf8"
+  );
+
+  assert.equal(rootPkg.version, APP_VERSION, "package.json raíz debe coincidir con APP_VERSION");
+  assert.equal(webPkg.version, APP_VERSION, "web/package.json debe coincidir con APP_VERSION");
+  assert.ok(
+    webHtml.includes(`v${APP_VERSION}`),
+    `web/index.html debe reflejar v${APP_VERSION}`
+  );
+
+  const versionNameMatch = /versionName\s*=\s*"([^"]+)"/.exec(gradleKts);
+  const versionCodeMatch = /versionCode\s*=\s*(\d+)/.exec(gradleKts);
+  assert.ok(versionNameMatch, "android/app/build.gradle.kts debe declarar versionName");
+  assert.ok(versionCodeMatch, "android/app/build.gradle.kts debe declarar versionCode");
+  assert.equal(
+    versionNameMatch[1],
+    APP_VERSION,
+    "versionName de Android debe coincidir exactamente con APP_VERSION"
+  );
+  assert.ok(
+    Number(versionCodeMatch[1]) >= 18,
+    "versionCode debe ser >= 18 para permitir actualización sobre v34.4.0 (versionCode 17)"
+  );
+});
+
+test("Fase 2 — Seguridad Android, firma permanente vía GitHub Secrets y ausencia de contraseñas fijas", () => {
+  const ciYml = fs.readFileSync(path.join(rootDir, ".github", "workflows", "ci.yml"), "utf8");
+  const gradleKts = fs.readFileSync(
+    path.join(rootDir, "android", "app", "build.gradle.kts"),
+    "utf8"
+  );
+  const rootGitignore = fs.readFileSync(path.join(rootDir, ".gitignore"), "utf8");
+  const androidGitignore = fs.readFileSync(
+    path.join(rootDir, "android", ".gitignore"),
+    "utf8"
+  );
+  const manifestXml = fs.readFileSync(
+    path.join(rootDir, "android", "app", "src", "main", "AndroidManifest.xml"),
+    "utf8"
+  );
+  const netSecXml = fs.readFileSync(
+    path.join(
+      rootDir,
+      "android",
+      "app",
+      "src",
+      "main",
+      "res",
+      "xml",
+      "network_security_config.xml"
+    ),
+    "utf8"
+  );
+  const extractionXml = fs.readFileSync(
+    path.join(
+      rootDir,
+      "android",
+      "app",
+      "src",
+      "main",
+      "res",
+      "xml",
+      "data_extraction_rules.xml"
+    ),
+    "utf8"
+  );
+  const mainActivityKt = fs.readFileSync(
+    path.join(
+      rootDir,
+      "android",
+      "app",
+      "src",
+      "main",
+      "java",
+      "mx",
+      "ruta",
+      "movilidad",
+      "MainActivity.kt"
+    ),
+    "utf8"
+  );
+  const nativeBridgeKt = fs.readFileSync(
+    path.join(
+      rootDir,
+      "android",
+      "app",
+      "src",
+      "main",
+      "java",
+      "mx",
+      "ruta",
+      "movilidad",
+      "RutaNativeBridge.kt"
+    ),
+    "utf8"
+  );
+
+  // 1. CI sin generación efímera de llaves, sin contraseñas fijas y sin filtración de código fuente en Releases
+  assert.doesNotMatch(ciYml, /keytool\s+-genkeypair/, "CI jamás debe generar llaves efímeras");
+  assert.doesNotMatch(ciYml, /-storepass\s+\S+/, "CI no debe contener -storepass fijo");
+  assert.doesNotMatch(ciYml, /-keypass\s+\S+/, "CI no debe contener -keypass fijo");
+  assert.doesNotMatch(ciYml, /POSTGRES_PASSWORD:/, "CI no debe contener contraseñas fijas en YAML");
+  assert.doesNotMatch(ciYml, /\.zip/, "CI no debe publicar archivos .zip del código fuente en Releases");
+  assert.match(ciYml, /secrets\.RUTA_KEYSTORE_BASE64/, "CI debe usar RUTA_KEYSTORE_BASE64");
+  assert.match(ciYml, /secrets\.RUTA_KEYSTORE_PASSWORD/, "CI debe usar RUTA_KEYSTORE_PASSWORD");
+  assert.match(ciYml, /secrets\.RUTA_KEY_ALIAS/, "CI debe usar RUTA_KEY_ALIAS");
+  assert.match(ciYml, /secrets\.RUTA_KEY_PASSWORD/, "CI debe usar RUTA_KEY_PASSWORD");
+
+  // 2. Gradle Release bloquea fallback silencioso a llave debug y activa ofuscación/reducción R8
+  assert.doesNotMatch(
+    gradleKts,
+    /signingConfigs\.getByName\("debug"\)/,
+    "Release jamás debe caer silenciosamente a firma debug"
+  );
+  assert.match(gradleKts, /throw GradleException/, "Gradle debe abortar Release sin keystore permanente");
+  assert.match(gradleKts, /isMinifyEnabled\s*=\s*true/, "Release debe activar R8 minify");
+
+  // 3. .gitignore protege keystores, llaves privadas y google-services.json
+  for (const pattern of ["*.jks", "*.keystore", "*.p12", "*.pem", "*.key", "google-services.json", "ruta.properties"]) {
+    assert.ok(rootGitignore.includes(pattern), `.gitignore raíz debe bloquear ${pattern}`);
+    assert.ok(androidGitignore.includes(pattern), `android/.gitignore debe bloquear ${pattern}`);
+  }
+
+  // 4. Hardening de AndroidManifest, red HTTPS, no-backup, teclado SDK 35 y guardias nativas
+  assert.match(manifestXml, /android:allowBackup="false"/);
+  assert.match(manifestXml, /android:fullBackupContent="false"/);
+  assert.match(manifestXml, /android:dataExtractionRules="@xml\/data_extraction_rules"/);
+  assert.match(manifestXml, /android:networkSecurityConfig="@xml\/network_security_config"/);
+  assert.match(manifestXml, /android:usesCleartextTraffic="false"/);
+  assert.match(manifestXml, /android:windowSoftInputMode="adjustResize"/);
+  assert.match(netSecXml, /cleartextTrafficPermitted="false"/);
+  assert.match(extractionXml, /exclude domain="sharedpref"/);
+
+  assert.match(mainActivityKt, /WebView\.setWebContentsDebuggingEnabled\(BuildConfig\.DEBUG\)/);
+  assert.match(mainActivityKt, /WindowInsetsCompat\.Type\.ime\(\)/);
+  assert.match(mainActivityKt, /MIXED_CONTENT_NEVER_ALLOW/);
+  assert.match(mainActivityKt, /FLAG_SECURE/);
+  assert.match(nativeBridgeKt, /FirebaseApp\.getApps\(context\)\.isEmpty\(\)/);
+  assert.match(nativeBridgeKt, /VISIBILITY_PRIVATE/);
 });

@@ -4,31 +4,79 @@ import android.Manifest
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
-import android.content.pm.PackageManager
-import android.os.Build
-import androidx.core.app.NotificationCompat
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
+import android.os.Build
 import android.webkit.JavascriptInterface
+import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
+import com.google.firebase.FirebaseApp
 import com.google.firebase.messaging.FirebaseMessaging
-import java.net.HttpURLConnection
-import java.net.URL
-import kotlin.concurrent.thread
 import org.json.JSONObject
+import java.net.HttpURLConnection
+import java.net.URI
+import java.net.URL
+import java.nio.charset.StandardCharsets
+import kotlin.concurrent.thread
 
-/** API nativa expuesta únicamente al origen HTTPS local del APK o al dominio HTTPS configurado. */
-class RutaNativeBridge(private val context: Context, private val defaultApiBase: String) {
+/** API nativa expuesta exclusivamente al origen HTTPS verificado del APK o del dominio oficial RUTA. */
+class RutaNativeBridge(
+    private val context: Context,
+    private val defaultApiBase: String,
+    private val isTrustedCaller: () -> Boolean = { true },
+    private val onSetPrivacyScreen: (Boolean) -> Unit = {}
+) {
     private val prefs = context.getSharedPreferences("ruta_config", Context.MODE_PRIVATE)
+    private val pushPrefs = context.getSharedPreferences("ruta_push", Context.MODE_PRIVATE)
 
-    private fun currentApiBase(): String {
-        val custom = prefs.getString("custom_api_base", null)?.trim().orEmpty()
-        if (custom.startsWith("https://")) return custom.trimEnd('/')
-        return defaultApiBase.trimEnd('/')
+    private fun isValidHttpsEndpoint(candidate: String): Boolean {
+        return try {
+            val parsed = URI(candidate)
+            parsed.scheme.equals("https", ignoreCase = true) &&
+                !parsed.host.isNullOrBlank() &&
+                parsed.userInfo == null &&
+                !parsed.host.contains(".invalid", ignoreCase = true)
+        } catch (_: Exception) {
+            false
+        }
     }
 
-        @JavascriptInterface
+    private fun currentApiBase(): String {
+        val cleanDefault = defaultApiBase.trim().trimEnd('/')
+        // En compilaciones Release con API oficial configurada, jamás permitir desvío del endpoint a otro host
+        if (!BuildConfig.DEBUG && isValidHttpsEndpoint(cleanDefault)) {
+            return cleanDefault
+        }
+        val custom = prefs.getString("custom_api_base", null)?.trim().orEmpty().trimEnd('/')
+        if (isValidHttpsEndpoint(custom)) {
+            return custom
+        }
+        return cleanDefault
+    }
+
+    @JavascriptInterface
+    fun getAppVersion(): String = BuildConfig.VERSION_NAME
+
+    @JavascriptInterface
+    fun setPrivacyScreen(enabled: Boolean): Boolean {
+        if (!isTrustedCaller()) return false
+        onSetPrivacyScreen(enabled)
+        return true
+    }
+
+    @JavascriptInterface
+    fun clearSensitiveSession(): Boolean {
+        if (!isTrustedCaller()) return false
+        stopTracking()
+        onSetPrivacyScreen(false)
+        pushPrefs.edit().clear().apply()
+        return true
+    }
+
+    @JavascriptInterface
     fun notify(title: String, body: String): Boolean {
+        if (!isTrustedCaller()) return false
         if (title.isBlank() && body.isBlank()) return false
         return try {
             if (
@@ -45,8 +93,9 @@ class RutaNativeBridge(private val context: Context, private val defaultApiBase:
                     "Avisos de Viaje RUTA",
                     NotificationManager.IMPORTANCE_HIGH
                 ).apply {
-                    description = "Notificaciones en tiempo real para pasajero y conductor"
+                    description = "Notificaciones operativas de viajes RUTA"
                     enableVibration(true)
+                    lockscreenVisibility = NotificationCompat.VISIBILITY_PRIVATE
                 }
                 nm.createNotificationChannel(channel)
             }
@@ -59,11 +108,19 @@ class RutaNativeBridge(private val context: Context, private val defaultApiBase:
                 launchIntent,
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
             )
+            val publicFallback = NotificationCompat.Builder(context, channelId)
+                .setSmallIcon(R.drawable.ic_launcher)
+                .setContentTitle("RUTA Movilidad")
+                .setContentText("Tienes una actualización en tu viaje activo.")
+                .build()
+
             val notification = NotificationCompat.Builder(context, channelId)
                 .setSmallIcon(R.drawable.ic_launcher)
                 .setContentTitle(title.take(80))
                 .setContentText(body.take(200))
                 .setStyle(NotificationCompat.BigTextStyle().bigText(body.take(240)))
+                .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
+                .setPublicVersion(publicFallback)
                 .setPriority(NotificationCompat.PRIORITY_HIGH)
                 .setDefaults(NotificationCompat.DEFAULT_ALL)
                 .setContentIntent(pendingIntent)
@@ -75,17 +132,27 @@ class RutaNativeBridge(private val context: Context, private val defaultApiBase:
             false
         }
     }
-@JavascriptInterface
-    fun getApiBase(): String = currentApiBase()
+
+    @JavascriptInterface
+    fun getApiBase(): String {
+        if (!isTrustedCaller()) return ""
+        return currentApiBase()
+    }
 
     @JavascriptInterface
     fun setApiBase(url: String): Boolean {
+        if (!isTrustedCaller()) return false
+        val cleanDefault = defaultApiBase.trim().trimEnd('/')
+        if (!BuildConfig.DEBUG && isValidHttpsEndpoint(cleanDefault)) {
+            // Bloquear reescritura del servidor API cuando el APK Release ya tiene dominio productivo fijo
+            return false
+        }
         val trimmed = url.trim().trimEnd('/')
         if (trimmed.isEmpty()) {
             prefs.edit().remove("custom_api_base").apply()
             return true
         }
-        if (!trimmed.startsWith("https://")) return false
+        if (!isValidHttpsEndpoint(trimmed)) return false
         val normalized = if (trimmed.endsWith("/api")) trimmed else "$trimmed/api"
         prefs.edit().putString("custom_api_base", normalized).apply()
         return true
@@ -93,12 +160,16 @@ class RutaNativeBridge(private val context: Context, private val defaultApiBase:
 
     @JavascriptInterface
     fun startTracking(rideId: String, accessToken: String): Boolean {
+        if (!isTrustedCaller()) return false
         val resolvedApi = currentApiBase()
+        val hasLocPerm =
+            ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED ||
+                ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED
         if (
+            !hasLocPerm ||
             !rideId.matches(Regex("[0-9a-fA-F-]{36}")) ||
             accessToken.isBlank() ||
-            !resolvedApi.startsWith("https://") ||
-            resolvedApi.contains(".invalid")
+            !isValidHttpsEndpoint(resolvedApi)
         ) {
             return false
         }
@@ -116,41 +187,53 @@ class RutaNativeBridge(private val context: Context, private val defaultApiBase:
         }
     }
 
+    private fun postPushTokenToBackend(resolvedApi: String, accessToken: String, fcmToken: String) {
+        if (fcmToken.isBlank()) return
+        thread {
+            var connection: HttpURLConnection? = null
+            try {
+                connection = (URL("$resolvedApi/push/device-token").openConnection() as HttpURLConnection).apply {
+                    requestMethod = "POST"
+                    connectTimeout = 10_000
+                    readTimeout = 10_000
+                    setRequestProperty("Authorization", "Bearer $accessToken")
+                    setRequestProperty("Content-Type", "application/json")
+                    doOutput = true
+                }
+                val payload = JSONObject()
+                    .put("token", fcmToken)
+                    .put("platform", "android")
+                    .toString()
+                    .toByteArray(StandardCharsets.UTF_8)
+                connection.outputStream.use { it.write(payload) }
+                if (connection.responseCode >= 400) connection.errorStream?.close()
+                else connection.inputStream.close()
+            } catch (_: Exception) {
+            } finally {
+                connection?.disconnect()
+            }
+        }
+    }
+
     @JavascriptInterface
     fun registerPushToken(accessToken: String): Boolean {
+        if (!isTrustedCaller()) return false
         val resolvedApi = currentApiBase()
-        if (
-            accessToken.isBlank() ||
-            !resolvedApi.startsWith("https://") ||
-            resolvedApi.contains(".invalid")
-        ) {
+        if (accessToken.isBlank() || !isValidHttpsEndpoint(resolvedApi)) {
+            return false
+        }
+        if (FirebaseApp.getApps(context).isEmpty()) {
             return false
         }
         return try {
+            val cachedToken = pushPrefs.getString("fcm_token", null)?.trim().orEmpty()
+            if (cachedToken.isNotEmpty()) {
+                postPushTokenToBackend(resolvedApi, accessToken, cachedToken)
+            }
             FirebaseMessaging.getInstance().token.addOnSuccessListener { fcmToken ->
-                thread {
-                    var connection: HttpURLConnection? = null
-                    try {
-                        connection = (URL("$resolvedApi/push/device-token").openConnection() as HttpURLConnection).apply {
-                            requestMethod = "POST"
-                            connectTimeout = 10_000
-                            readTimeout = 10_000
-                            setRequestProperty("Authorization", "Bearer $accessToken")
-                            setRequestProperty("Content-Type", "application/json")
-                            doOutput = true
-                        }
-                        val payload = JSONObject()
-                            .put("token", fcmToken)
-                            .put("platform", "android")
-                            .toString()
-                            .toByteArray()
-                        connection.outputStream.use { it.write(payload) }
-                        if (connection.responseCode >= 400) connection.errorStream?.close()
-                        else connection.inputStream.close()
-                    } catch (_: Exception) {
-                    } finally {
-                        connection?.disconnect()
-                    }
+                if (!fcmToken.isNullOrBlank() && fcmToken != cachedToken) {
+                    pushPrefs.edit().putString("fcm_token", fcmToken).apply()
+                    postPushTokenToBackend(resolvedApi, accessToken, fcmToken)
                 }
             }
             true
@@ -160,14 +243,17 @@ class RutaNativeBridge(private val context: Context, private val defaultApiBase:
     }
 
     @JavascriptInterface
-    fun stopTracking(): Boolean = try {
-        context.startService(
-            Intent(context, RutaLocationService::class.java).apply {
-                action = RutaLocationService.ACTION_STOP
-            }
-        )
-        true
-    } catch (_: Exception) {
-        false
+    fun stopTracking(): Boolean {
+        if (!isTrustedCaller()) return false
+        return try {
+            context.startService(
+                Intent(context, RutaLocationService::class.java).apply {
+                    action = RutaLocationService.ACTION_STOP
+                }
+            )
+            true
+        } catch (_: Exception) {
+            false
+        }
     }
 }

@@ -3,7 +3,11 @@ build/
 app/build/
 local.properties
 ruta.properties
+app/google-services.json
 *.jks
 *.keystore
 *.p12
+*.pfx
+*.pem
+*.key
 app/src/main/assets/www/

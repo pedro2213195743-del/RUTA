@@ -1,4 +1,10 @@
-# Copia este archivo como ruta.properties y coloca la URL HTTPS real de la web de RUTA.
+# Copia este archivo como android/ruta.properties únicamente en tu estación local (está excluido de Git).
+# Jamás almacenes contraseñas reales dentro del repositorio; en CI usa GitHub Secrets.
 RUTA_WEB_URL=https://app.tudominio.mx
-
 RUTA_API_BASE=https://api.tudominio.mx/api
+
+# Opcional para compilación firmada local fuera del repositorio:
+# RUTA_KEYSTORE_FILE=/ruta/fuera/del/repo/ruta-permanent.p12
+# RUTA_KEYSTORE_PASSWORD=
+# RUTA_KEY_ALIAS=ruta_production
+# RUTA_KEY_PASSWORD=
