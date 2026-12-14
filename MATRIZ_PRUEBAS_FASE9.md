@@ -1,0 +1,34 @@
+# Matriz de Pruebas Obligatorias — RUTA v35.0.0 (`versionCode = 18`)
+
+Este documento registra con trazabilidad exacta las **16 categorías obligatorias de la Fase 9**, diferenciando con total transparencia lo ejecutado y comprobado en código, motor PostgreSQL 15.20, servidor Express, bundle React/Vite y OpenJDK 17 `keytool`, frente a las validaciones que requieren credenciales externas vivas o dispositivos físicos Samsung Galaxy.
+
+## 1. Resumen Ejecutivo de Suites Automatizadas Ejecutadas
+
+- **Compilación Backend (`npm run build`)**: `tsc` estricto sobre TypeScript ESM (`0` errores).
+- **Compilación Web y Bundle Android (`cd web && npm run build` y `npx vite build --base=./`)**: `36` módulos transformados (`0` errores, `0` referencias a `ntfy.sh`, `demoApi`, `localStorage` provisional o redondeos ficticios).
+- **Auditoría de Dependencias (`npm audit --omit=dev`)**: `0` vulnerabilidades en backend y frontend.
+- **Suite Unitaria y Estática (`npm test`)**: `14/14` subtests aprobados.
+- **Migraciones y Suites SQL en PostgreSQL 15.20**: `22/22` migraciones (`000`–`021`) y `10/10` suites SQL transaccionales aprobadas (`v20`–`v35`).
+- **Suite Integral API + PostgreSQL (`npm run test:api-pg`)**: aprobada de principio a fin (Fases 2 a 8).
+- **Suite Maestra Fase 9 (`npm run test:phase9`)**: aprobada de principio a fin, incluyendo **escenario integral dedicado con 1 pasajero y 2 conductores a lo largo de 5 rondas consecutivas de carrera concurrente**, autenticación, autorización RBAC/IDOR, Places, Routes, notificaciones FCM, chat privado y huella criptográfica SHA-256 de firma Android PKCS12.
+
+## 2. Desglose de las 16 Pruebas Obligatorias
+
+| # | Categoría obligatoria | Estado real | Evidencia / Suite ejecutada | Pendiente externo / físico |
+| :- | :--- | :--- | :--- | :--- |
+| 1 | Pruebas unitarias | **Comprobada** | `npm test` (`14/14` subtests: tarifa exacta `$15.00 MXN/km` en milésimas sin redondear km, teléfonos `+52`, magic bytes JPEG/PNG/HEIC, polilíneas, precisión GPS, URLs Waze/Maps, catálogo INEGI `217 + 60`) | Ninguno |
+| 2 | Pruebas de integración | **Comprobada** | `tests/api-postgres-e2e.test.mjs` y `tests/phase9-mandatory-matrix.test.mjs` integrando Express, PostgreSQL, S3 privado, OTP, Places/Routes y FCM | Ninguno |
+| 3 | Pruebas de API | **Comprobada** | Validación HTTP real de códigos `200/201/204/400/401/403/404/409/413/422/429`, `X-Request-Id`, CORS allowlist y `/api/health/ready` | Ninguno |
+| 4 | Pruebas de base de datos | **Comprobada** | `22` migraciones (`000`–`021`) + `10` suites `tests/*.integration.sql` en PostgreSQL 15.20 | Ninguno |
+| 5 | Pruebas de concurrencia | **Comprobada** | 1) `7` registros simultáneos de conductor por los últimos `2` cupos (`#29` y `#30` → `2` × `201`, `5` × `409`, total BD = `30`). 2) `2` conductores autorizados aceptando simultáneamente el mismo viaje durante `5` rondas seguidas (`5/5` rondas → `1` × `200`, `1` × `409`, `0` dobles asignaciones) | Ninguno |
+| 6 | Pruebas de autenticación | **Comprobada** | Rechazo `401` sin token, token malformado, firma HMAC adulterada, JWT expirado e `issuer` inválido; bloqueo `429` tras `5` códigos OTP fallidos; revocación inmediata `401` al desactivar `is_active = FALSE` | Envío SMS real vía operador celular requiere credenciales Twilio Verify de producción |
+| 7 | Pruebas de autorización | **Comprobada** | RBAC vertical (`passenger`, `driver` no autorizado, `driver` autorizado, `admin` → `403`) + aislamiento horizontal IDOR (`404`/`409` entre pasajeros, entre conductores y bloqueo `404` incluso a `admin` sobre el chat privado) | Ninguno |
+| 8 | Búsqueda de direcciones (Google Places New) | **Comprobada en contrato HTTP; pendiente llave viva** | `POST /api/places/autocomplete`, `GET /api/places/:placeId`, `POST /api/places/search` y `POST /api/places/reverse` con cabeceras `X-Goog-Api-Key` y `X-Goog-FieldMask` centrados en San Bernabé Temoxtitla | Consulta contra `places.googleapis.com` requiere cargar `GOOGLE_MAPS_API_KEY` real |
+| 9 | Pruebas de Google Routes | **Comprobada en contrato HTTP; pendiente llave viva** | `POST /api/routes/quote` con `computeAlternativeRoutes: true`, rechazo `400` en `< 25 m` o fuera de México, rechazo `422` sin ruta válida por carretera y cobro exacto `ROUND(metros * 0.015, 2)` | Consulta contra `routes.googleapis.com` requiere cargar `GOOGLE_MAPS_API_KEY` real |
+| 10 | Pruebas GPS en dispositivos físicos | **Lógica comprobada; pendiente campo físico** | Clasificación de precisión GPS, círculo en mapa, fallback manual y transferencia de 6 decimales a Google Maps/Waze verificados | Requiere prueba presencial en calle con Samsung Galaxy una vez instalado el APK |
+| 11 | Pruebas de notificaciones (FCM) | **Transporte y 6 eventos comprobados; pendiente llave Firebase viva** | Disparo multicast verificado en `ride_available`, `driver_ride_accepted`, `ride_accepted`, `ride_cancelled`, `driver_arrived`, `ride_started`, `ride_completed` y `ride_message`, purga automática de tokens inválidos y `/api/push/revoke-all` | Entrega inalámbrica FCM a Samsung Galaxy requiere `google-services.json` y `FIREBASE_SERVICE_ACCOUNT_JSON` |
+| 12 | Pruebas del chat | **Comprobada** | Bloqueo `409` antes de asignar y después de finalizar, intercambio bidireccional `201/200`, anti-spam `429` (`>5` msgs/`10s`), privacidad en payload FCM, bloqueo `404` a terceros/admin y trigger PostgreSQL `trg_ruta_ride_chat_privacy_and_integrity` | Ninguno |
+| 13 | Compilación web | **Comprobada** | `tsc -b && vite build` (modo Netlify `/` y modo Android WebView `./`) sin errores | Ninguno |
+| 14 | Compilación Android | **Configuración, firma PKCS12 y assets comprobados; binario APK en GitHub Actions** | Verificado `build.gradle.kts` SDK 35, ProGuard/R8, `AndroidManifest.xml`, `5` clases Kotlin y generación/restauración `keytool` RSA-4096 PKCS12 Base64 | Ejecución de `./gradlew assembleRelease` en runner `ubuntu-latest` de GitHub Actions al subir commits y secretos |
+| 15 | Instalación y actualización del APK | **Compatibilidad de firma y `versionCode = 18` comprobadas; pendiente teléfono físico** | `applicationId = "mx.ruta.movilidad"`, `versionCode = 18` (`> 17`), `versionName = "35.0.0"` y huella SHA-256 idéntica entre compilaciones mediante `RUTA_KEYSTORE_BASE64` | Instalación y actualización sobre versión posterior en Samsung Galaxy tras primer build firmado en Actions |
+| 16 | Prueba integral con 1 pasajero y 2 conductores | **Comprobada** | `npm run test:phase9` (`tests/phase9-mandatory-matrix.test.mjs`): 1 pasajera en San Bernabé Temoxtitla (`21106`) y 2 conductores autorizados con INE verificada compitiendo simultáneamente en 5 viajes inter/intramunicipales completos con chat, GPS, cierre, historial y calificaciones recíprocas `5 ★` | Repetición física en calle con 3 teléfonos tras desplegar API y APK |

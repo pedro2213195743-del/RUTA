@@ -220,9 +220,27 @@ test("Flujo integral HTTP + PostgreSQL + Google Places/Routes + FCM & Chat Priva
 
   t.after(async () => {
     if (createdUserIds.length > 0) {
-      await pool
-        .query("DELETE FROM users WHERE id = ANY($1::uuid[])", [createdUserIds])
-        .catch(() => {});
+      await pool.query(
+        "DELETE FROM rides WHERE passenger_id = ANY($1::uuid[]) OR driver_id = ANY($1::uuid[])",
+        [createdUserIds]
+      );
+      await pool.query("DELETE FROM route_quotes WHERE user_id = ANY($1::uuid[])", [createdUserIds]);
+      await pool.query(
+        "DELETE FROM driver_approval_history WHERE administrator_id = ANY($1::uuid[]) OR application_id IN (SELECT id FROM driver_applications WHERE user_id = ANY($1::uuid[]))",
+        [createdUserIds]
+      );
+      await pool.query(
+        "DELETE FROM driver_sanctions WHERE issued_by = ANY($1::uuid[]) OR lifted_by = ANY($1::uuid[]) OR application_id IN (SELECT id FROM driver_applications WHERE user_id = ANY($1::uuid[]))",
+        [createdUserIds]
+      );
+      await pool.query("DELETE FROM driver_applications WHERE user_id = ANY($1::uuid[])", [
+        createdUserIds
+      ]);
+      await pool.query("DELETE FROM push_devices WHERE user_id = ANY($1::uuid[])", [createdUserIds]);
+      await pool.query("DELETE FROM auth_phone_identities WHERE user_id = ANY($1::uuid[])", [
+        createdUserIds
+      ]);
+      await pool.query("DELETE FROM users WHERE id = ANY($1::uuid[])", [createdUserIds]);
     }
     await new Promise((resolve) => server.close(resolve));
     await new Promise((resolve) => mockGoogleServer.close(resolve));

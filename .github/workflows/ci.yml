@@ -83,10 +83,12 @@ jobs:
         run: |
           npm ci --no-audit --no-fund
           npm run build
-      - name: Run live API + PostgreSQL 16 E2E suite
+      - name: Run live API + PostgreSQL 16 E2E & Phase 9 Master Suite (1 Passenger + 2 Drivers)
         env:
           DATABASE_URL: postgres://ruta@127.0.0.1:5432/ruta_ci
-        run: npm run test:api-pg
+        run: |
+          npm run test:api-pg
+          npm run test:phase9
 
   android-debug-verify:
     name: Android Kotlin SDK 35 compile verification (Debug)
