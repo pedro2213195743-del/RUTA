@@ -127,7 +127,7 @@ export function AuthView({ onAuthenticated, sessionBanner }: Props) {
   return (
     <div className="card" style={{ display: "grid", gap: 12 }}>
       <div>
-        <h2 style={{ fontSize: 19, fontWeight: 900 }}>Acceso Seguro RUTA</h2>
+        <h2 style={{ fontSize: 19, fontWeight: 900 }}>Acceso Seguro Chofí</h2>
         <p style={{ fontSize: 12.5, color: "#64748b", marginTop: 3, lineHeight: 1.4 }}>
           Autenticación verificada por SMS. Tu rol (Pasajero, Conductor o Administrador) se valida directamente en el servidor.
         </p>
@@ -217,7 +217,7 @@ export function AuthView({ onAuthenticated, sessionBanner }: Props) {
                 style={{ marginTop: 2 }}
               />
               <span>
-                Acepto el aviso de privacidad y el tratamiento seguro de mis datos para operar servicios de movilidad en RUTA.
+                Acepto el aviso de privacidad y el tratamiento seguro de mis datos para operar servicios de movilidad en Chofí.
                 {mode === "signup_driver" &&
                   " Mi cuenta requerirá cargar ambos lados de mi INE y autorización administrativa."}
               </span>
