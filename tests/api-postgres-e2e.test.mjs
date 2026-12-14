@@ -191,6 +191,7 @@ process.env.TWILIO_VERIFY_BASE_URL = mockGoogleBase;
 
 const { createApp } = await import("../dist/app.js");
 const { APP_VERSION } = await import("../dist/domain.js");
+const { setFcmMulticastSenderForTesting } = await import("../dist/notifications.js");
 const { issueAccessToken } = await import("../dist/auth.js");
 const { pool } = await import("../dist/db.js");
 
@@ -207,7 +208,7 @@ function formatIsoDateInTimeZone(date, timeZone) {
   return `${year}-${month}-${day}`;
 }
 
-test("Flujo integral HTTP + PostgreSQL + Google Places (New) & Routes API (Fases 2, 3, 4, 5, 6 y 7)", async (t) => {
+test("Flujo integral HTTP + PostgreSQL + Google Places/Routes + FCM & Chat Privado (Fases 2 a 8)", async (t) => {
   const app = createApp();
   const server = await new Promise((resolve) => {
     const s = app.listen(0, "127.0.0.1", () => resolve(s));
@@ -994,4 +995,246 @@ test("Flujo integral HTTP + PostgreSQL + Google Places (New) & Routes API (Fases
     destinationMunicipalityCode: "21999"
   });
   assert.equal(invalidMunQuote.status, 400);
+
+  // 13. Fase 8: Verificación real de transporte Firebase Cloud Messaging (6 eventos obligatorios, depuración de tokens inválidos) y privacidad total del chat
+  const capturedFcmEnvelopes = [];
+  setFcmMulticastSenderForTesting(async (envelope) => {
+    capturedFcmEnvelopes.push(envelope);
+    return {
+      responses: envelope.tokens.map((tok) =>
+        tok.includes("stale_unregistered_token")
+          ? {
+              success: false,
+              error: { code: "messaging/registration-token-not-registered" }
+            }
+          : { success: true }
+      )
+    };
+  });
+  t.after(() => setFcmMulticastSenderForTesting(null));
+
+  const passFcmToken = `fcm_passenger_android_live_token_${randSuffix}_0000000000000001`;
+  const winDrvFcmToken = `fcm_winner_driver_android_token_${randSuffix}_0000000000000002`;
+  const winDrvStaleToken = `fcm_winner_stale_unregistered_token_${randSuffix}_000000000003`;
+  const loseDrvFcmToken = `fcm_loser_driver_web_token_${randSuffix}_000000000000000004`;
+
+  assert.equal(
+    (
+      await apiCall("/api/push/device-token", fase6PassengerToken, "POST", {
+        token: passFcmToken,
+        platform: "android"
+      })
+    ).status,
+    204
+  );
+  assert.equal(
+    (
+      await apiCall("/api/push/device-token", winningDriver.token, "POST", {
+        token: winDrvFcmToken,
+        platform: "android"
+      })
+    ).status,
+    204
+  );
+  assert.equal(
+    (
+      await apiCall("/api/push/device-token", winningDriver.token, "POST", {
+        token: winDrvStaleToken,
+        platform: "android"
+      })
+    ).status,
+    204
+  );
+  assert.equal(
+    (
+      await apiCall("/api/push/device-token", losingDriver.token, "POST", {
+        token: loseDrvFcmToken,
+        platform: "web"
+      })
+    ).status,
+    204
+  );
+
+  const pushStatBefore = await apiCall("/api/push/status", winningDriver.token);
+  assert.equal(pushStatBefore.status, 200);
+  assert.equal(pushStatBefore.data.firebaseConfigured, true);
+  assert.equal(pushStatBefore.data.registeredDevices, 2);
+
+  // 13a. Evento 1 FCM: Nueva solicitud de viaje (ride_available) + depuración automática de token vencido
+  const f8Quote1 = await apiCall("/api/routes/quote", fase6PassengerToken, "POST", {
+    origin: { latitude: 18.9692, longitude: -98.2481 },
+    destination: { latitude: 18.9985, longitude: -98.2154 },
+    originLabel: "San Bernabé Temoxtitla",
+    destinationLabel: "Centro Puebla",
+    originMunicipalityCode: "21106",
+    destinationMunicipalityCode: "21114"
+  });
+  const f8Ride1Res = await apiCall("/api/rides", fase6PassengerToken, "POST", {
+    quoteId: f8Quote1.data.routes[0].quoteId,
+    passengerCount: 2
+  });
+  assert.equal(f8Ride1Res.status, 201);
+  const f8Ride1Id = f8Ride1Res.data.id;
+
+  const availPushes = capturedFcmEnvelopes.filter(
+    (e) => e.data.rideId === f8Ride1Id && e.data.event === "ride_available"
+  );
+  assert.equal(availPushes.length, 2, "Ambos conductores en línea deben recibir push FCM ride_available");
+  assert.equal(availPushes[0].android.priority, "high");
+  assert.equal(availPushes[0].android.notification.channelId, "ruta_updates");
+  assert.equal(availPushes[0].android.notification.visibility, "private");
+
+  // El token obsoleto debió eliminarse automáticamente de PostgreSQL
+  const pushStatAfterPrune = await apiCall("/api/push/status", winningDriver.token);
+  assert.equal(pushStatAfterPrune.data.registeredDevices, 1);
+
+  // 13b. Eventos 2 y 3 FCM: Viaje aceptado (driver_ride_accepted) + Confirmación al pasajero (ride_accepted)
+  const f8Accept1 = await apiCall(
+    `/api/driver/rides/${f8Ride1Id}/accept`,
+    winningDriver.token,
+    "POST",
+    {}
+  );
+  assert.equal(f8Accept1.status, 200);
+
+  assert.equal(
+    capturedFcmEnvelopes.some(
+      (e) =>
+        e.data.rideId === f8Ride1Id &&
+        e.data.event === "ride_accepted" &&
+        e.tokens.includes(passFcmToken)
+    ),
+    true,
+    "El pasajero debe recibir push FCM de confirmación inmediata (ride_accepted)"
+  );
+  assert.equal(
+    capturedFcmEnvelopes.some(
+      (e) =>
+        e.data.rideId === f8Ride1Id &&
+        e.data.event === "driver_ride_accepted" &&
+        e.tokens.includes(winDrvFcmToken)
+    ),
+    true,
+    "El conductor asignado debe recibir push FCM de viaje aceptado (driver_ride_accepted)"
+  );
+
+  // 13c. Evento 4 FCM: Cancelaciones (conductor cancela antes de abordar -> pasajero recibe FCM ride_cancelled)
+  const f8DrvCancel = await apiCall(
+    `/api/driver/rides/${f8Ride1Id}/cancel`,
+    winningDriver.token,
+    "POST",
+    { reason: "Ponchadura de llanta antes de llegar" }
+  );
+  assert.equal(f8DrvCancel.status, 200);
+  assert.equal(
+    capturedFcmEnvelopes.some(
+      (e) =>
+        e.data.rideId === f8Ride1Id &&
+        e.data.event === "ride_cancelled" &&
+        e.tokens.includes(passFcmToken)
+    ),
+    true,
+    "El pasajero debe recibir push FCM ride_cancelled cuando el conductor cancela antes de abordar"
+  );
+
+  // Segundo viaje: pasajero cancela tras aceptación -> conductor asignado recibe FCM ride_cancelled
+  const f8Quote2 = await apiCall("/api/routes/quote", fase6PassengerToken, "POST", {
+    origin: { latitude: 18.9692, longitude: -98.2481 },
+    destination: { latitude: 18.9985, longitude: -98.2154 },
+    originLabel: "San Bernabé Temoxtitla",
+    destinationLabel: "San Andrés Cholula",
+    originMunicipalityCode: "21106",
+    destinationMunicipalityCode: "21119"
+  });
+  const f8Ride2Id = (
+    await apiCall("/api/rides", fase6PassengerToken, "POST", {
+      quoteId: f8Quote2.data.routes[0].quoteId,
+      passengerCount: 1
+    })
+  ).data.id;
+  await apiCall(`/api/driver/rides/${f8Ride2Id}/accept`, winningDriver.token, "POST", {});
+  assert.equal(
+    (await apiCall(`/api/rides/${f8Ride2Id}/cancel`, fase6PassengerToken, "POST", {})).status,
+    200
+  );
+  assert.equal(
+    capturedFcmEnvelopes.some(
+      (e) =>
+        e.data.rideId === f8Ride2Id &&
+        e.data.event === "ride_cancelled" &&
+        e.tokens.includes(winDrvFcmToken)
+    ),
+    true,
+    "El conductor asignado debe recibir push FCM ride_cancelled cuando el pasajero cancela"
+  );
+
+  // 13d. Eventos 5 y 6 FCM: Mensajes nuevos (ride_message) sin filtrar contenido privado + Cambios de estado (driver_arrived, ride_started, ride_completed) + Privacidad del chat frente a terceros y admin
+  const f8Quote3 = await apiCall("/api/routes/quote", fase6PassengerToken, "POST", {
+    origin: { latitude: 18.9692, longitude: -98.2481 },
+    destination: { latitude: 18.9985, longitude: -98.2154 },
+    originLabel: "San Bernabé Temoxtitla",
+    destinationLabel: "Angelópolis",
+    originMunicipalityCode: "21106",
+    destinationMunicipalityCode: "21119"
+  });
+  const f8Ride3Id = (
+    await apiCall("/api/rides", fase6PassengerToken, "POST", {
+      quoteId: f8Quote3.data.routes[0].quoteId,
+      passengerCount: 2
+    })
+  ).data.id;
+  await apiCall(`/api/driver/rides/${f8Ride3Id}/accept`, winningDriver.token, "POST", {});
+
+  const secretChatPhrase = "Portón café código confidencial 8492";
+  const f8MsgSent = await apiCall(`/api/rides/${f8Ride3Id}/messages`, fase6PassengerToken, "POST", {
+    body: secretChatPhrase
+  });
+  assert.equal(f8MsgSent.status, 201);
+
+  const msgPush = capturedFcmEnvelopes.find(
+    (e) => e.data.rideId === f8Ride3Id && e.data.event === "ride_message"
+  );
+  assert.ok(msgPush, "El destinatario del chat debe recibir notificación FCM ride_message");
+  assert.deepEqual(msgPush.tokens, [winDrvFcmToken]);
+  assert.equal(
+    JSON.stringify(msgPush).includes("8492"),
+    false,
+    "El payload FCM jamás debe filtrar el contenido privado del mensaje en pantalla de bloqueo"
+  );
+
+  // Privacidad absoluta del chat: ni otro conductor ni siquiera un administrador pueden consultar mensajes del viaje
+  assert.equal((await apiCall(`/api/rides/${f8Ride3Id}/messages`, losingDriver.token)).status, 404);
+  assert.equal((await apiCall(`/api/rides/${f8Ride3Id}/messages`, adminToken)).status, 404);
+  assert.equal(
+    (
+      await apiCall(`/api/rides/${f8Ride3Id}/messages`, adminToken, "POST", {
+        body: "Admin intentando intervenir"
+      })
+    ).status,
+    404
+  );
+
+  // Cambios de estado completos con FCM al pasajero
+  await apiCall(`/api/driver/rides/${f8Ride3Id}/arrived`, winningDriver.token, "POST", {});
+  await apiCall(`/api/driver/rides/${f8Ride3Id}/start`, winningDriver.token, "POST", {});
+  await apiCall(`/api/driver/rides/${f8Ride3Id}/complete`, winningDriver.token, "POST", {});
+
+  for (const stateEv of ["driver_arrived", "ride_started", "ride_completed"]) {
+    assert.equal(
+      capturedFcmEnvelopes.some(
+        (e) =>
+          e.data.rideId === f8Ride3Id &&
+          e.data.event === stateEv &&
+          e.tokens.includes(passFcmToken)
+      ),
+      true,
+      `Falta notificación FCM de cambio de estado ${stateEv} para el pasajero`
+    );
+  }
+
+  // 13e. Revocación segura de dispositivos FCM al cerrar sesión
+  const revokeRes = await apiCall("/api/push/revoke-all", winningDriver.token, "POST", {});
+  assert.equal(revokeRes.status, 200);
+  assert.equal(revokeRes.data.revokedDevices, 1);
+  assert.equal((await apiCall("/api/push/status", winningDriver.token)).data.registeredDevices, 0);
 });

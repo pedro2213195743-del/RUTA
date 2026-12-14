@@ -495,6 +495,7 @@ mobility.post(
 type RideNotificationEventType =
   | "ride_available"
   | "ride_accepted"
+  | "driver_ride_accepted"
   | "driver_arrived"
   | "ride_started"
   | "ride_completed"
@@ -995,12 +996,21 @@ mobility.post(
       await client.query("COMMIT");
       const assignedRide = accepted.rows[0];
       const driverName = driver.rows[0].driver_name;
-      await notifyRidePassengerSafely(
-        String(req.params.id),
-        "Conductor asignado",
-        `${driverName} aceptó tu viaje. Tarifa congelada: $${assignedRide.quoted_price_mxn} MXN.`,
-        "ride_accepted"
-      );
+      await Promise.all([
+        notifyRidePassengerSafely(
+          String(req.params.id),
+          "Conductor asignado",
+          `${driverName} aceptó tu viaje. Tarifa congelada: $${assignedRide.quoted_price_mxn} MXN.`,
+          "ride_accepted"
+        ),
+        recordAndPushRideNotifications(
+          String(req.params.id),
+          [req.auth!.userId],
+          "driver_ride_accepted",
+          "Viaje aceptado",
+          `Servicio asignado hacia ${assignedRide.destination_label} ($${assignedRide.quoted_price_mxn} MXN).`
+        )
+      ]);
       const { passenger_id: _pid, ...safeRide } = assignedRide;
       return res.json({ success: true, ride: safeRide, priceFrozen: true });
     } catch (error: any) {
@@ -1202,29 +1212,100 @@ mobility.post(
     if (req.auth?.role !== "passenger") {
       return res.status(403).json({ error: "Solo el pasajero puede cancelar desde este endpoint." });
     }
-    const result = await pool.query(
-      `UPDATE rides SET status='cancelled', updated_at=NOW()
-       WHERE id=$1 AND passenger_id=$2 AND status='available'
-       RETURNING id, status`,
-      [req.params.id, req.auth!.userId]
-    );
-    if (!result.rowCount) {
-      const existing = await pool.query(
-        "SELECT id, status FROM rides WHERE id=$1 AND passenger_id=$2 AND status='cancelled'",
-        [req.params.id, req.auth!.userId]
+    const client = await pool.connect();
+    let prevStatus = "";
+    let assignedDriverId: string | null = null;
+    try {
+      await client.query("BEGIN");
+      const current = await client.query(
+        `SELECT id, status, driver_id, started_at
+         FROM rides
+         WHERE id = $1 AND passenger_id = $2
+         FOR UPDATE`,
+        [req.params.id, req.auth.userId]
       );
-      if (existing.rowCount) return res.json({ ...existing.rows[0], alreadyCancelled: true });
+      if (!current.rowCount) {
+        await client.query("ROLLBACK");
+        return res.status(404).json({ error: "Viaje no encontrado." });
+      }
+      const row = current.rows[0];
+      if (row.status === "cancelled") {
+        await client.query("ROLLBACK");
+        return res.json({ id: row.id, status: "cancelled", alreadyCancelled: true });
+      }
+      if (!["available", "accepted"].includes(row.status) || row.started_at !== null) {
+        await client.query("ROLLBACK");
+        return res.status(409).json({
+          error: "No es posible cancelar un viaje que ya está en curso o finalizado."
+        });
+      }
+      prevStatus = String(row.status);
+      assignedDriverId = row.driver_id ? String(row.driver_id) : null;
+
+      await client.query(
+        "UPDATE rides SET status = 'cancelled', updated_at = NOW() WHERE id = $1",
+        [req.params.id]
+      );
+      await client.query("COMMIT");
+    } catch (err) {
+      await client.query("ROLLBACK").catch(() => undefined);
+      throw err;
+    } finally {
+      client.release();
+    }
+
+    if (prevStatus === "accepted" && assignedDriverId) {
+      await recordAndPushRideNotifications(
+        String(req.params.id),
+        [assignedDriverId],
+        "ride_cancelled",
+        "Viaje cancelado por el pasajero",
+        "El pasajero canceló el servicio antes del abordaje. Ya puedes recibir nuevas solicitudes."
+      );
+    } else {
+      await notifyAvailableAuthorizedDrivers(
+        String(req.params.id),
+        "Viaje cancelado",
+        "Un pasajero canceló un servicio disponible.",
+        "ride_cancelled"
+      );
+    }
+    return res.json({ id: req.params.id, status: "cancelled" });
+  })
+);
+
+mobility.post(
+  "/driver/rides/:id/cancel",
+  requireUuidParams("id"),
+  asyncHandler(async (req, res) => {
+    if (req.auth?.role !== "driver") {
+      return res.status(403).json({ error: "Solo el conductor asignado puede cancelar desde este endpoint." });
+    }
+    const reason =
+      typeof req.body?.reason === "string" && req.body.reason.trim().length > 0
+        ? req.body.reason.trim().slice(0, 200)
+        : "Imprevisto antes de iniciar el recorrido";
+
+    const updated = await pool.query(
+      `UPDATE rides
+       SET status = 'cancelled', updated_at = NOW()
+       WHERE id = $1 AND driver_id = $2 AND status = 'accepted' AND started_at IS NULL
+       RETURNING id, passenger_id, status`,
+      [req.params.id, req.auth.userId]
+    );
+    if (!updated.rowCount) {
       return res.status(409).json({
-        error: "El viaje ya fue aceptado o no te pertenece. Contacta al conductor/soporte."
+        error: "Solo puedes cancelar un viaje asignado antes de iniciar el recorrido con el pasajero."
       });
     }
-    await notifyAvailableAuthorizedDrivers(
+    await recordAndPushRideNotifications(
       String(req.params.id),
-      "Viaje cancelado",
-      "Un pasajero canceló un servicio disponible.",
-      "ride_cancelled"
+      [String(updated.rows[0].passenger_id)],
+      "ride_cancelled",
+      "Asignación cancelada por el conductor",
+      `El conductor canceló antes de iniciar (${reason}). Solicita otra unidad disponible.`
     );
-    return res.json(result.rows[0]);
+    return res.json({ id: updated.rows[0].id, status: "cancelled" });
   })
 );
 

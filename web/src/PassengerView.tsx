@@ -250,6 +250,12 @@ export function PassengerView({
               onToast("🛣️", "Viaje en curso", `Rumbo a ${fresh.destination_label}`);
             } else if (fresh.status === "completed") {
               onToast("🏁", "Viaje finalizado", `Tarifa congelada: $${fresh.quoted_price_mxn} MXN`);
+            } else if (fresh.status === "cancelled") {
+              onToast(
+                "⚠️",
+                "Viaje cancelado",
+                "La asignación se canceló antes de iniciar. Puedes solicitar otra unidad."
+              );
             }
           }
           return { ...prev, ...fresh };
@@ -284,10 +290,13 @@ export function PassengerView({
       }
     };
 
+    const onPushWake = () => void syncRide();
+    window.addEventListener("ruta:push", onPushWake);
     void syncRide();
     const timer = window.setInterval(() => void syncRide(), 5000);
     return () => {
       cancelled = true;
+      window.removeEventListener("ruta:push", onPushWake);
       window.clearInterval(timer);
     };
   }, [activeRide?.id]);
@@ -365,10 +374,18 @@ export function PassengerView({
       }
     };
 
+    const onChatPushWake = (ev: Event) => {
+      const detail = (ev as CustomEvent)?.detail;
+      if (!detail?.event || detail.event === "ride_message") {
+        void syncChat();
+      }
+    };
+    window.addEventListener("ruta:push", onChatPushWake);
     void syncChat();
     const timer = window.setInterval(() => void syncChat(), 3000);
     return () => {
       cancelled = true;
+      window.removeEventListener("ruta:push", onChatPushWake);
       window.clearInterval(timer);
     };
   }, [activeRide?.id, activeRide?.status]);
@@ -919,14 +936,23 @@ export function PassengerView({
           </div>
         )}
 
-        {activeRide.status === "available" && (
+        {(activeRide.status === "available" ||
+          (activeRide.status === "accepted" && !activeRide.started_at)) && (
           <button
             type="button"
             className="ghostBtn"
             style={{ color: "#b91c1c", borderColor: "#fecaca" }}
             onClick={() => void handleCancelRide()}
           >
-            Cancelar solicitud
+            {activeRide.status === "accepted"
+              ? "Cancelar viaje antes del abordaje"
+              : "Cancelar solicitud"}
+          </button>
+        )}
+
+        {activeRide.status === "cancelled" && (
+          <button type="button" className="btnDark" onClick={closeCompletedRide}>
+            Solicitar otra unidad
           </button>
         )}
 

@@ -135,10 +135,10 @@ test("Frontend utils: decodificación de polilínea, proyección SVG, duraciones
   assert.equal(sanitizeCsvCell(150.25), `"150.25"`);
 });
 
-test("Integridad estructural de migraciones SQL (000 a 020) y configuración CI/Netlify", () => {
+test("Integridad estructural de migraciones SQL (000 a 021) y configuración CI/Netlify", () => {
   const migrationsDir = path.join(rootDir, "migrations");
   const files = fs.readdirSync(migrationsDir).filter((f) => f.endsWith(".sql")).sort();
-  assert.equal(files.length, 21, "Deben existir exactamente las migraciones 000 a 020");
+  assert.equal(files.length, 22, "Deben existir exactamente las migraciones 000 a 021");
   files.forEach((file, idx) => {
     const prefix = String(idx).padStart(3, "0");
     assert.ok(file.startsWith(`${prefix}_`), `Orden numérico esperado ${prefix}_ en ${file}`);
@@ -494,4 +494,68 @@ test("Fase 7 — Cobertura Geográfica Oficial INEGI: 217 municipios de Puebla, 
     catalog.searchCoverageMunicipalities({ state: "Tlaxcala" }).length,
     60
   );
+});
+
+test("Fase 8 — Firebase Cloud Messaging y Chat Privado: 6 categorías FCM, puente nativo Kotlin y candado PostgreSQL", () => {
+  const mig021 = fs.readFileSync(
+    path.join(rootDir, "migrations", "021_fcm_notifications_and_chat_privacy.sql"),
+    "utf8"
+  );
+  const notifTs = fs.readFileSync(path.join(rootDir, "src", "notifications.ts"), "utf8");
+  const pushTs = fs.readFileSync(path.join(rootDir, "src", "routes", "push.ts"), "utf8");
+  const fcmKt = fs.readFileSync(
+    path.join(
+      rootDir,
+      "android",
+      "app",
+      "src",
+      "main",
+      "java",
+      "mx",
+      "ruta",
+      "movilidad",
+      "RutaFirebaseMessagingService.kt"
+    ),
+    "utf8"
+  );
+  const dispatcherKt = fs.readFileSync(
+    path.join(
+      rootDir,
+      "android",
+      "app",
+      "src",
+      "main",
+      "java",
+      "mx",
+      "ruta",
+      "movilidad",
+      "RutaPushDispatcher.kt"
+    ),
+    "utf8"
+  );
+  const mainActKt = fs.readFileSync(
+    path.join(
+      rootDir,
+      "android",
+      "app",
+      "src",
+      "main",
+      "java",
+      "mx",
+      "ruta",
+      "movilidad",
+      "MainActivity.kt"
+    ),
+    "utf8"
+  );
+
+  assert.match(mig021, /trg_ruta_ride_chat_privacy_and_integrity/);
+  assert.match(mig021, /driver_ride_accepted/);
+  assert.match(notifTs, /visibility:\s*"private"/);
+  assert.match(notifTs, /channelId:\s*"ruta_updates"/);
+  assert.match(pushTs, /"\/revoke-all"/);
+  assert.match(pushTs, /"\/status"/);
+  assert.match(fcmKt, /RutaPushDispatcher\.dispatch\(eventType,\s*rideId\)/);
+  assert.match(dispatcherKt, /object RutaPushDispatcher/);
+  assert.match(mainActKt, /window\.__onRutaPushEvent/);
 });

@@ -2,13 +2,29 @@ import { Router } from "express";
 import { z } from "zod";
 import { pool } from "../db.js";
 import { asyncHandler } from "../http.js";
+import { isFirebasePushConfigured } from "../notifications.js";
 
 export const push = Router();
 
 const tokenSchema = z.object({
   token: z.string().trim().min(30).max(4096),
-  platform: z.literal("android").default("android")
+  platform: z.enum(["android", "web"]).default("android")
 });
+
+push.get(
+  "/status",
+  asyncHandler(async (req, res) => {
+    const countRes = await pool.query(
+      "SELECT COUNT(*)::int AS total FROM push_devices WHERE user_id = $1",
+      [req.auth!.userId]
+    );
+    res.setHeader("Cache-Control", "no-store");
+    return res.json({
+      firebaseConfigured: isFirebasePushConfigured(),
+      registeredDevices: countRes.rows[0]?.total || 0
+    });
+  })
+);
 
 push.post(
   "/device-token",
@@ -42,5 +58,15 @@ push.delete(
       parsed.data.token
     ]);
     return res.status(204).end();
+  })
+);
+
+push.post(
+  "/revoke-all",
+  asyncHandler(async (req, res) => {
+    const deleted = await pool.query("DELETE FROM push_devices WHERE user_id = $1", [
+      req.auth!.userId
+    ]);
+    return res.json({ success: true, revokedDevices: deleted.rowCount || 0 });
   })
 );

@@ -170,10 +170,19 @@ export function ProDriverView({
       }
     };
 
+    const onPushWake = (ev: Event) => {
+      const detail = (ev as CustomEvent)?.detail;
+      if (detail?.event === "ride_cancelled") {
+        onToast("⚠️", "Viaje cancelado", "El pasajero canceló el servicio antes del abordaje.");
+      }
+      void syncRides();
+    };
+    window.addEventListener("ruta:push", onPushWake);
     void syncRides();
     const timer = window.setInterval(() => void syncRides(), 5000);
     return () => {
       cancelled = true;
+      window.removeEventListener("ruta:push", onPushWake);
       window.clearInterval(timer);
     };
   }, [driverStatus, online]);
@@ -234,10 +243,13 @@ export function ProDriverView({
       }
     };
 
+    const onChatWake = () => void syncChat();
+    window.addEventListener("ruta:push", onChatWake);
     void syncChat();
     const timer = window.setInterval(() => void syncChat(), 3000);
     return () => {
       cancelled = true;
+      window.removeEventListener("ruta:push", onChatWake);
       window.clearInterval(timer);
     };
   }, [activeRide?.id, activeRide?.status]);
@@ -291,6 +303,23 @@ export function ProDriverView({
       onToast("🛣️", "Viaje iniciado", "Dirígete al destino acordado.");
     } catch (err: any) {
       setErrMsg(err?.message || "No se pudo iniciar el viaje.");
+    } finally {
+      setActionBusy(false);
+    }
+  };
+
+  const handleDriverCancelBeforeStart = async () => {
+    if (!activeRide?.id || activeRide.status !== "accepted") return;
+    setActionBusy(true);
+    setErrMsg("");
+    try {
+      await api.driverCancelRide(activeRide.id);
+      setActiveRide(null);
+      onActivePolylineChange("");
+      onPeerLocationChange(null);
+      onToast("⚠️", "Asignación cancelada", "Se notificó inmediatamente al pasajero.");
+    } catch (err: any) {
+      setErrMsg(err?.message || "No se pudo cancelar la asignación.");
     } finally {
       setActionBusy(false);
     }
@@ -728,6 +757,18 @@ export function ProDriverView({
               onClick={() => void handleStartRide()}
             >
               {actionBusy ? "Iniciando…" : "Iniciar viaje con pasajero a bordo"}
+            </button>
+          )}
+
+          {activeRide.status === "accepted" && (
+            <button
+              type="button"
+              className="ghostBtn"
+              style={{ color: "#b91c1c", borderColor: "#fecaca" }}
+              disabled={actionBusy}
+              onClick={() => void handleDriverCancelBeforeStart()}
+            >
+              Cancelar asignación antes de abordar
             </button>
           )}
 

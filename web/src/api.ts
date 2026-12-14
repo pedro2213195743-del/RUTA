@@ -16,6 +16,7 @@ declare global {
     };
     __onRutaNativeCamera?: (dataUrl: string | null, err: string | null) => void;
     __onRutaNativeLocation?: (lat: number, lng: number, accuracyMeters?: number) => void;
+    __onRutaPushEvent?: (event: string, rideId: string | null) => void;
   }
 }
 
@@ -491,6 +492,27 @@ export const api = {
 
   cancelRide: (id: string) =>
     request<any>(`/rides/${id}/cancel`, { method: "POST", body: "{}" }),
+
+  driverCancelRide: (id: string, reason = "Imprevisto antes de iniciar el recorrido") =>
+    request<any>(`/driver/rides/${id}/cancel`, {
+      method: "POST",
+      body: JSON.stringify({ reason })
+    }),
+
+  getPushStatus: () =>
+    request<{ firebaseConfigured: boolean; registeredDevices: number }>("/push/status"),
+
+  registerPushDevice: (token: string, platform: "android" | "web" = "web") =>
+    request<void>("/push/device-token", {
+      method: "POST",
+      body: JSON.stringify({ token, platform })
+    }),
+
+  revokeAllPushDevices: () =>
+    request<{ success: boolean; revokedDevices: number }>("/push/revoke-all", {
+      method: "POST",
+      body: "{}"
+    }),
 
   updateRideLocation: (id: string, latitude: number, longitude: number) =>
     request<{ success: boolean }>(`/rides/${id}/location`, {

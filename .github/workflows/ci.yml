@@ -65,7 +65,7 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22
-      - name: Apply migrations 000–020 in order
+      - name: Apply migrations 000–021 in order
         run: |
           set -euo pipefail
           for migration in $(ls migrations/*.sql | sort); do

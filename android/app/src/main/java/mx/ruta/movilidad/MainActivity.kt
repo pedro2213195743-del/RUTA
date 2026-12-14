@@ -55,6 +55,14 @@ class MainActivity : AppCompatActivity() {
         pushLocationToWeb(location)
     }
 
+    private val pushEventListener = RutaPushDispatcher.Listener { event, rideId ->
+        if (!::webView.isInitialized || !currentMainFrameTrusted) return@Listener
+        val evArg = JSONObject.quote(event)
+        val rideArg = if (rideId != null) JSONObject.quote(rideId) else "null"
+        val js = "window.__onRutaPushEvent && window.__onRutaPushEvent($evArg, $rideArg);"
+        webView.post { webView.evaluateJavascript(js, null) }
+    }
+
     private val startupPermissions = registerForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
     ) { result ->
@@ -434,6 +442,7 @@ class MainActivity : AppCompatActivity() {
             webView.loadUrl(BuildConfig.RUTA_WEB_URL)
         }
 
+        RutaPushDispatcher.register(pushEventListener)
         requestNeededPermissions()
     }
 
@@ -457,6 +466,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun onDestroy() {
+        RutaPushDispatcher.unregister(pushEventListener)
         runCatching { locationManager?.removeUpdates(nativeLocationListener) }
         if (::webView.isInitialized) {
             webView.destroy()

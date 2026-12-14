@@ -100,9 +100,39 @@ export function App() {
       setSessionBanner(detail?.message || "Tu sesión expiró. Inicia sesión nuevamente.");
     };
 
+    window.__onRutaPushEvent = (event: string, rideId: string | null) => {
+      if (event === "fcm_token_refreshed") {
+        const tok = getAccessToken();
+        if (tok) {
+          try {
+            window.RutaNative?.registerPushToken?.(tok);
+          } catch {
+            // Ignore outside Android WebView
+          }
+        }
+        return;
+      }
+      window.dispatchEvent(new CustomEvent("ruta:push", { detail: { event, rideId } }));
+    };
+
     window.addEventListener("ruta:unauthorized", onUnauthorized);
-    return () => window.removeEventListener("ruta:unauthorized", onUnauthorized);
+    return () => {
+      window.removeEventListener("ruta:unauthorized", onUnauthorized);
+      delete window.__onRutaPushEvent;
+    };
   }, []);
+
+  useEffect(() => {
+    if (!user) return;
+    const tok = getAccessToken();
+    if (tok) {
+      try {
+        window.RutaNative?.registerPushToken?.(tok);
+      } catch {
+        // Ignore outside Android WebView
+      }
+    }
+  }, [user?.id]);
 
   const applyGpsReading = async (lat: number, lng: number, accuracyMeters: number | null) => {
     setGpsStatus("locked");
@@ -349,12 +379,22 @@ export function App() {
   ]);
 
   const handleLogout = () => {
-    clearAccessToken();
-    setUser(null);
-    setDestination(null);
-    setOriginConfirmed(false);
-    setActivePolyline("");
-    setPeerLocation(null);
+    const finalizeLogout = () => {
+      clearAccessToken();
+      setUser(null);
+      setDestination(null);
+      setOriginConfirmed(false);
+      setActivePolyline("");
+      setPeerLocation(null);
+    };
+    if (getAccessToken()) {
+      void api
+        .revokeAllPushDevices()
+        .catch(() => undefined)
+        .finally(finalizeLogout);
+    } else {
+      finalizeLogout();
+    }
   };
 
   const gpsChipInfo = classifyGpsAccuracy(origin.accuracyMeters);
