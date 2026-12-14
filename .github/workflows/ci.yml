@@ -231,14 +231,15 @@ jobs:
           mkdir -p dist-release
           APK_SRC=$(find android/app/build/outputs/apk/release -name "*-release.apk" | head -n 1)
           test -f "$APK_SRC"
-          OUT_APK="dist-release/RUTA-Movilidad-v${VERSION}.apk"
+          OUT_APK="dist-release/Chofi-Movilidad-v${VERSION}.apk"
           cp "$APK_SRC" "$OUT_APK"
+          cp "$APK_SRC" "dist-release/Chofi-Movilidad.apk"
           sha256sum "$OUT_APK" > "${OUT_APK}.sha256"
           CERT_SHA256=$(keytool -printcert -jarfile "$OUT_APK" | grep -i "SHA256:" | head -n 1 | awk '{print $2}')
           test -n "$CERT_SHA256"
           {
             echo "### ✅ APK Oficial RUTA v${VERSION} firmado con llave permanente"
-            echo "- Archivo: \`RUTA-Movilidad-v${VERSION}.apk\`"
+            echo "- Archivo: \`Chofi-Movilidad-v${VERSION}.apk\`"
             echo "- Huella pública SHA-256 del certificado de firma: \`${CERT_SHA256}\`"
             echo "- Checksum SHA-256 del APK: \`$(awk '{print $1}' "${OUT_APK}.sha256")\`"
           } >> "$GITHUB_STEP_SUMMARY"
@@ -250,12 +251,13 @@ jobs:
 
       - name: Upload signed APK workflow artifact
         if: steps.check_secrets.outputs.ready == 'true'
+        continue-on-error: true
         uses: actions/upload-artifact@v4
         with:
-          name: RUTA-Movilidad-v${{ steps.meta.outputs.version }}-apk
+          name: Chofi-Movilidad-v${{ steps.meta.outputs.version }}-apk
           path: |
-            dist-release/RUTA-Movilidad-v${{ steps.meta.outputs.version }}.apk
-            dist-release/RUTA-Movilidad-v${{ steps.meta.outputs.version }}.apk.sha256
+            dist-release/Chofi-Movilidad-v${{ steps.meta.outputs.version }}.apk
+            dist-release/Chofi-Movilidad-v${{ steps.meta.outputs.version }}.apk.sha256
 
       - name: Publish versioned signed APK to GitHub Releases
         if: steps.check_secrets.outputs.ready == 'true' && github.ref == 'refs/heads/main'
@@ -265,14 +267,24 @@ jobs:
           set -euo pipefail
           VERSION="${{ steps.meta.outputs.version }}"
           TAG="${{ steps.meta.outputs.tag }}"
-          OUT_APK="dist-release/RUTA-Movilidad-v${VERSION}.apk"
-          NOTES="RUTA Movilidad ${TAG} — APK oficial firmado con certificado permanente y suma SHA-256 verificada."
+          OUT_APK="dist-release/Chofi-Movilidad-v${VERSION}.apk"
+          NOTES="Chofí ${TAG} — APK oficial firmado con certificado permanente y suma SHA-256 verificada."
           if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release upload "$TAG" "$OUT_APK" "${OUT_APK}.sha256" --clobber
+            gh release upload "$TAG" "$OUT_APK" "${OUT_APK}.sha256" "dist-release/Chofi-Movilidad.apk" --clobber
+            gh release edit "$TAG" --title "Chofí ${TAG}" --notes "Chofí ${TAG} — APK oficial firmado con certificado permanente y suma SHA-256 verificada." --latest
           else
-            gh release create "$TAG" "$OUT_APK" "${OUT_APK}.sha256" \
+            gh release create "$TAG" "$OUT_APK" "${OUT_APK}.sha256" "dist-release/Chofi-Movilidad.apk" \
               --target main \
-              --title "RUTA Movilidad ${TAG}" \
+              --title "Chofí ${TAG}" \
               --notes "$NOTES" \
               --latest
           fi
+      - name: Publish Chofí Web App to gh-pages
+        if: steps.check_secrets.outputs.ready == 'true' && github.ref == 'refs/heads/main'
+        run: |
+        set -euo pipefail && rm -rf /tmp/chofi-pages && mkdir -p /tmp/chofi-pages
+        cp -r web/dist/* /tmp/chofi-pages/ && cp /tmp/chofi-pages/index.html /tmp/chofi-pages/404.html && touch /tmp/chofi-pages/.nojekyll
+        if [ -f "dist-release/Chofi-Movilidad.apk" ]; then cp dist-release/Chofi-Movilidad.apk /tmp/chofi-pages/Chofi-Movilidad.apk; fi
+        cd /tmp/chofi-pages && git init -b gh-pages && git config user.name "github-actions[bot]" && git config user.email "github-actions[bot]@users.noreply.github.com"
+        git add -A && git commit -m "Deploy Chofí web" && git push --force "https://x-access-token:${{ secrets.GITHUB_TOKEN }}@github.com/${{ github.repository }}.git" gh-pages
+      
