@@ -12,7 +12,8 @@
     "start": "node dist/server.js",
     "test": "node --test tests/domain-and-security.test.mjs",
     "test:api-pg": "node --test tests/api-postgres-e2e.test.mjs",
-    "test:phase9": "node --test tests/phase9-mandatory-matrix.test.mjs"
+    "test:phase9": "node --test tests/phase9-mandatory-matrix.test.mjs",
+    "migrate": "node scripts/apply-migrations.mjs"
   },
   "dependencies": {
     "@aws-sdk/client-s3": "^3.800.0",
