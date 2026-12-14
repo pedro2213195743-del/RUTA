@@ -1,6 +1,6 @@
 [build]
   base = "web"
-  command = "npm install --no-audit --no-fund && npm run build"
+  command = "npm ci --no-audit --no-fund && npm run build"
   publish = "dist"
 
 [build.environment]
@@ -9,7 +9,9 @@
 [[headers]]
   for = "/*"
   [headers.values]
+    Strict-Transport-Security = "max-age=31536000; includeSubDomains"
     X-Frame-Options = "DENY"
+    Content-Security-Policy = "frame-ancestors 'none'; object-src 'none'; base-uri 'self'"
     X-Content-Type-Options = "nosniff"
     Referrer-Policy = "strict-origin-when-cross-origin"
     Permissions-Policy = "geolocation=(self), camera=(self), microphone=()"

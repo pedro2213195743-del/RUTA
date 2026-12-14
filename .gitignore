@@ -31,3 +31,4 @@ android/build/
 android/app/build/
 android/app/src/main/assets/www/
 *.log
+*.tsbuildinfo

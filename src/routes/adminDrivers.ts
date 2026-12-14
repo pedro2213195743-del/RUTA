@@ -3,9 +3,10 @@ import multer from "multer";
 import { randomUUID } from "node:crypto";
 import { pool } from "../db.js";
 import { env } from "../config.js";
-import { computeApplicationDocStatus, detectImageType } from "../domain.js";
+import { APP_VERSION, computeApplicationDocStatus, detectImageType } from "../domain.js";
 import { asyncHandler, requireUuidParams } from "../http.js";
-import { deletePrivateObject, putPrivateObject, signedDocumentUrl } from "../storage.js";
+import { getOperationalMetrics, logger } from "../logger.js";
+import { deletePrivateObject, getStorageDiagnostics, putPrivateObject, signedDocumentUrl } from "../storage.js";
 
 export const adminDrivers = Router();
 export const driverDocuments = Router();
@@ -131,9 +132,36 @@ adminDrivers.get(
         generatedAt: new Date().toISOString()
       });
     } catch (error) {
-      console.error("RUTA admin reports failed", error);
+      logger.error("admin_reports_failed", { err: error });
       return res.status(500).json({ error: "No se pudo generar el reporte" });
     }
+  })
+);
+
+// Endpoint protegido de monitoreo operativo e infraestructura (Fase 3)
+adminDrivers.get(
+  "/system/health",
+  asyncHandler(async (_req, res) => {
+    await pool.query("SELECT 1");
+    res.setHeader("Cache-Control", "no-store");
+    return res.json({
+      status: "ok",
+      version: APP_VERSION,
+      nodeEnv: env.NODE_ENV,
+      database: "connected",
+      storage: getStorageDiagnostics(),
+      integrations: {
+        googleMapsConfigured: Boolean(env.GOOGLE_MAPS_API_KEY && env.GOOGLE_MAPS_API_KEY.trim()),
+        firebasePushConfigured: Boolean(
+          env.FIREBASE_SERVICE_ACCOUNT_JSON && env.FIREBASE_SERVICE_ACCOUNT_JSON.trim()
+        ),
+        twilioVerifyConfigured: Boolean(
+          env.TWILIO_ACCOUNT_SID && env.TWILIO_VERIFY_SERVICE_SID
+        )
+      },
+      metrics: getOperationalMetrics(),
+      generatedAt: new Date().toISOString()
+    });
   })
 );
 
@@ -730,6 +758,7 @@ driverDocuments.get(
     const result = await pool.query(
       `SELECT a.id, a.status, a.submitted_at, a.rejection_reason,
          COALESCE(json_agg(json_build_object(
+           'id', d.id,
            'type', d.document_type,
            'verificationStatus', d.verification_status,
            'uploadedAt', d.uploaded_at
@@ -824,7 +853,7 @@ driverDocuments.post(
       uploadedToStorage = false;
       if (previousKey && previousKey !== key) {
         await deletePrivateObject(previousKey).catch((error) =>
-          console.error("RUTA: no se pudo eliminar la INE reemplazada; requiere limpieza", error)
+          logger.error("replaced_ine_cleanup_failed", { err: error })
         );
       }
       return res.status(201).json({
@@ -837,7 +866,7 @@ driverDocuments.post(
       await client.query("ROLLBACK").catch(() => undefined);
       if (uploadedToStorage) {
         await deletePrivateObject(key).catch((error) =>
-          console.error("RUTA: no se pudo limpiar una carga INE sin registrar", error)
+          logger.error("unregistered_ine_cleanup_failed", { err: error })
         );
       }
       return res.status(500).json({ error: "No se pudo guardar la fotografía" });

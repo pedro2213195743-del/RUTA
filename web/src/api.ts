@@ -1,4 +1,25 @@
-import { demoApi } from "./demoApi";
+declare global {
+  interface Window {
+    RutaNative?: {
+      getAppVersion?: () => string;
+      getApiBase?: () => string;
+      setApiBase?: (url: string) => boolean;
+      setPrivacyScreen?: (enabled: boolean) => boolean;
+      clearSensitiveSession?: () => boolean;
+      notify?: (title: string, body: string) => boolean;
+      startTracking?: (rideId: string, accessToken: string) => boolean;
+      stopTracking?: () => boolean;
+      registerPushToken?: (accessToken: string) => boolean;
+    };
+    RutaCamera?: {
+      captureLiveOnly?: (front: boolean) => boolean;
+    };
+    __onRutaNativeCamera?: (dataUrl: string | null, err: string | null) => void;
+    __onRutaNativeLocation?: (lat: number, lng: number, accuracyMeters?: number) => void;
+  }
+}
+
+export type UserRole = "passenger" | "driver" | "admin";
 
 export type DriverStatus =
   | "incomplete"
@@ -10,6 +31,18 @@ export type DriverStatus =
   | "rejected"
   | "suspended";
 
+export type AuthenticatedUser = {
+  id: string;
+  fullName: string;
+  phone: string;
+  role: UserRole;
+  driverApplication: {
+    id: string;
+    status: DriverStatus;
+    rejectionReason: string | null;
+  } | null;
+};
+
 export type Application = {
   id: string;
   user_id: string;
@@ -20,7 +53,7 @@ export type Application = {
   document_count: number;
 };
 
-export type Document = {
+export type DocumentItem = {
   id: string;
   type: "ine_front" | "ine_back";
   verificationStatus: "pending" | "approved" | "correction_required";
@@ -43,8 +76,25 @@ export type ApplicationDetail = {
   status: DriverStatus;
   rejection_reason?: string | null;
   submitted_at?: string | null;
-  documents: Document[];
+  documents: DocumentItem[];
   history?: ApprovalHistoryItem[];
+};
+
+export type PlaceCandidate = {
+  placeId: string;
+  name: string;
+  address: string;
+  location: { latitude: number; longitude: number };
+};
+
+export type RouteQuoteOption = {
+  quoteId: string;
+  distanceMeters: number;
+  distanceKm: number;
+  duration: string;
+  encodedPolyline: string;
+  priceMxn: number;
+  expiresAt: string;
 };
 
 export class ApiError extends Error {
@@ -59,84 +109,57 @@ export class ApiError extends Error {
   }
 }
 
+const SESSION_TOKEN_KEY = "ruta_access_token";
+
 export function getActiveApiBase(): string {
   try {
-    const nativeUrl = window.RutaNative?.getApiBase?.() || "";
-    if (nativeUrl && !nativeUrl.includes(".invalid")) {
+    const nativeUrl = window.RutaNative?.getApiBase?.()?.trim() || "";
+    if (nativeUrl && nativeUrl.startsWith("https://") && !nativeUrl.includes(".invalid")) {
       return nativeUrl.replace(/\/$/, "");
     }
   } catch {
-    // Ignore bridge lookup errors
+    // Ignore native bridge lookup errors on standard web browsers
   }
-  try {
-    const customUrl = localStorage.getItem("ruta_custom_api_url") || "";
-    if (customUrl) return customUrl.replace(/\/$/, "");
-  } catch {
-    // Ignore storage errors
-  }
-  const envUrl = import.meta.env.VITE_RUTA_API_URL || "";
+
+  const envUrl = (import.meta.env.VITE_RUTA_API_URL || "").trim();
   if (envUrl && !envUrl.includes(".invalid")) {
     return envUrl.replace(/\/$/, "");
   }
-  return "http://localhost:3000/api";
+
+  if (import.meta.env.DEV) {
+    return "http://localhost:3000/api";
+  }
+
+  // En despliegues bajo proxy inverso HTTPS del mismo dominio (ej. Nginx/Docker)
+  return "/api";
 }
 
-export function isLiveServerConfigured(): boolean {
-  const base = getActiveApiBase();
-  return (
-    base.startsWith("https://") &&
-    !base.includes(".invalid") &&
-    !base.includes("localhost")
-  );
-}
-
-export function isDemoMode(): boolean {
+export function getAccessToken(): string {
   try {
-    return sessionStorage.getItem("ruta_demo_mode") === "1";
+    return sessionStorage.getItem(SESSION_TOKEN_KEY) || "";
   } catch {
-    return false;
+    return "";
   }
 }
 
-export function setDemoMode(enabled: boolean): void {
+export function setAccessToken(accessToken: string): void {
   try {
-    if (enabled) sessionStorage.setItem("ruta_demo_mode", "1");
-    else sessionStorage.removeItem("ruta_demo_mode");
+    sessionStorage.setItem(SESSION_TOKEN_KEY, accessToken);
   } catch {
     // Ignore storage errors
   }
 }
 
-export function saveCustomApiBase(rawUrl: string): boolean {
-  const trimmed = rawUrl.trim().replace(/\/$/, "");
-  if (!trimmed) {
-    try {
-      localStorage.removeItem("ruta_custom_api_url");
-      window.RutaNative?.setApiBase?.("");
-    } catch {
-      // Ignore
-    }
-    return true;
-  }
-  if (!/^https:\/\/[^/\s]+/i.test(trimmed)) {
-    return false;
-  }
-  const normalized = trimmed.endsWith("/api") ? trimmed : `${trimmed}/api`;
+export function clearAccessToken(): void {
   try {
-    localStorage.setItem("ruta_custom_api_url", normalized);
-    window.RutaNative?.setApiBase?.(normalized);
-    setDemoMode(false);
+    sessionStorage.removeItem(SESSION_TOKEN_KEY);
   } catch {
     // Ignore
   }
-  return true;
-}
-
-function token() {
   try {
-    return sessionStorage.getItem("ruta_access_token") || "";
+    window.RutaNative?.clearSensitiveSession?.();
   } catch {
-    return "";
+    // Ignore
   }
 }
 
@@ -147,22 +170,32 @@ async function request<T>(
 ): Promise<T> {
   const apiBase = getActiveApiBase();
   const headers = new Headers(init.headers);
-  const activeToken = token();
+  const activeToken = getAccessToken();
   if (requiresAuth && activeToken) {
     headers.set("Authorization", `Bearer ${activeToken}`);
   }
-  if (!(init.body instanceof FormData) && init.body) {
+  if (!(init.body instanceof FormData) && init.body !== undefined) {
     headers.set("Content-Type", "application/json");
   }
+
   let response: Response;
   try {
     response = await fetch(`${apiBase}${path}`, { ...init, headers });
   } catch {
     throw new ApiError(
-      "No se pudo conectar al servidor API. Configura la URL HTTPS de tu servidor o activa el Modo Demo.",
+      "No fue posible conectar con el servidor HTTPS de RUTA. Verifica tu conexión a internet.",
       0
     );
   }
+
+  const contentType = response.headers.get("content-type") || "";
+  if (contentType.includes("text/html")) {
+    throw new ApiError(
+      "El servidor web devolvió HTML en lugar de JSON. Verifica la variable VITE_RUTA_API_URL apuntando a la API HTTPS (/api).",
+      502
+    );
+  }
+
   const body = await response.json().catch(() => ({}));
   if (!response.ok) {
     if (requiresAuth && response.status === 401 && typeof window !== "undefined") {
@@ -178,364 +211,386 @@ async function request<T>(
 }
 
 export const api = {
-  startDriverSignup: (phone: string, fullName: string) =>
-    isDemoMode()
-      ? demoApi.startDriverSignup(phone, fullName)
-      : request<{ success: boolean; message: string }>(
-          "/signup/driver/start",
-          {
-            method: "POST",
-            body: JSON.stringify({ phone, fullName, privacyAccepted: true })
-          },
-          false
-        ),
-  verifyDriverSignup: (phone: string, fullName: string, code: string) =>
-    isDemoMode()
-      ? demoApi.verifyDriverSignup(phone, fullName, code)
-      : request<{
-          accessToken: string;
-          role: string;
-          applicationId: string;
-          status: DriverStatus;
-          message: string;
-        }>(
-          "/signup/driver/verify",
-          {
-            method: "POST",
-            body: JSON.stringify({ phone, fullName, code, privacyAccepted: true })
-          },
-          false
-        ),
-  startPassengerSignup: (phone: string, fullName: string) =>
-    isDemoMode()
-      ? demoApi.startPassengerSignup(phone, fullName)
-      : request<{ success: boolean; message: string }>(
-          "/signup/passenger/start",
-          {
-            method: "POST",
-            body: JSON.stringify({ phone, fullName, privacyAccepted: true })
-          },
-          false
-        ),
-  verifyPassengerSignup: (phone: string, fullName: string, code: string) =>
-    isDemoMode()
-      ? demoApi.verifyPassengerSignup(phone, fullName, code)
-      : request<{ accessToken: string; role: string; message: string }>(
-          "/signup/passenger/verify",
-          {
-            method: "POST",
-            body: JSON.stringify({ phone, fullName, code, privacyAccepted: true })
-          },
-          false
-        ),
+  getMe: () => request<{ user: AuthenticatedUser }>("/auth/me"),
+
+  startDriverSignup: (phone: string, fullName: string, privacyAccepted: boolean) =>
+    request<{ success: boolean; message: string }>(
+      "/signup/driver/start",
+      {
+        method: "POST",
+        body: JSON.stringify({ phone, fullName, privacyAccepted })
+      },
+      false
+    ),
+
+  verifyDriverSignup: (
+    phone: string,
+    fullName: string,
+    code: string,
+    privacyAccepted: boolean
+  ) =>
+    request<{
+      accessToken: string;
+      role: UserRole;
+      applicationId: string;
+      status: DriverStatus;
+      message: string;
+    }>(
+      "/signup/driver/verify",
+      {
+        method: "POST",
+        body: JSON.stringify({ phone, fullName, code, privacyAccepted })
+      },
+      false
+    ),
+
+  startPassengerSignup: (phone: string, fullName: string, privacyAccepted: boolean) =>
+    request<{ success: boolean; message: string }>(
+      "/signup/passenger/start",
+      {
+        method: "POST",
+        body: JSON.stringify({ phone, fullName, privacyAccepted })
+      },
+      false
+    ),
+
+  verifyPassengerSignup: (
+    phone: string,
+    fullName: string,
+    code: string,
+    privacyAccepted: boolean
+  ) =>
+    request<{ accessToken: string; role: UserRole; message: string }>(
+      "/signup/passenger/verify",
+      {
+        method: "POST",
+        body: JSON.stringify({ phone, fullName, code, privacyAccepted })
+      },
+      false
+    ),
+
   startOtp: (phone: string) =>
-    isDemoMode()
-      ? demoApi.startOtp(phone)
-      : request<{ success: boolean; message: string }>(
-          "/auth/otp/start",
-          {
-            method: "POST",
-            body: JSON.stringify({ phone })
-          },
-          false
-        ),
+    request<{ success: boolean; message: string }>(
+      "/auth/otp/start",
+      {
+        method: "POST",
+        body: JSON.stringify({ phone })
+      },
+      false
+    ),
+
   verifyOtp: (phone: string, code: string) =>
-    isDemoMode()
-      ? demoApi.verifyOtp(phone, code)
-      : request<{ accessToken: string; role: string; expiresIn: number }>(
-          "/auth/otp/verify",
-          {
-            method: "POST",
-            body: JSON.stringify({ phone, code })
-          },
-          false
-        ),
+    request<{
+      accessToken: string;
+      role: UserRole;
+      expiresIn: number;
+      user?: { id: string; fullName: string; phone: string; role: UserRole };
+    }>(
+      "/auth/otp/verify",
+      {
+        method: "POST",
+        body: JSON.stringify({ phone, code })
+      },
+      false
+    ),
+
   searchPlaces: (query: string) =>
-    isDemoMode()
-      ? demoApi.searchPlaces(query)
-      : request<{
-          places: {
-            placeId: string;
-            name: string;
-            address: string;
-            location: { latitude: number; longitude: number };
-          }[];
-        }>("/places/search", { method: "POST", body: JSON.stringify({ query }) }),
+    request<{ places: PlaceCandidate[] }>("/places/search", {
+      method: "POST",
+      body: JSON.stringify({ query })
+    }),
+
   quoteRoute: (payload: {
     origin: { latitude: number; longitude: number };
     destination: { latitude: number; longitude: number };
     originLabel: string;
     destinationLabel: string;
   }) =>
-    isDemoMode()
-      ? demoApi.quoteRoute(payload)
-      : request<{
-          routes: {
-            quoteId: string;
-            distanceMeters: number;
-            distanceKm: number;
-            duration: string;
-            encodedPolyline: string;
-            priceMxn: number;
-            expiresAt: string;
-          }[];
-        }>("/routes/quote", { method: "POST", body: JSON.stringify(payload) }),
+    request<{ routes: RouteQuoteOption[] }>("/routes/quote", {
+      method: "POST",
+      body: JSON.stringify(payload)
+    }),
+
   requestRide: (quoteId: string, passengerCount: number) =>
-    isDemoMode()
-      ? demoApi.requestRide(quoteId, passengerCount)
-      : request<{
-          id: string;
-          status: string;
-          route_meters: number;
-          quoted_price_mxn: string;
-        }>("/rides", { method: "POST", body: JSON.stringify({ quoteId, passengerCount }) }),
-  myActivePassengerRide: () =>
-    isDemoMode()
-      ? demoApi.myActivePassengerRide()
-      : request<{ ride: any | null }>("/passenger/rides/active"),
+    request<{
+      id: string;
+      status: string;
+      route_meters: number;
+      quoted_price_mxn: string;
+    }>("/rides", {
+      method: "POST",
+      body: JSON.stringify({ quoteId, passengerCount })
+    }),
+
+  myActivePassengerRide: () => request<{ ride: any | null }>("/passenger/rides/active"),
+
   getRide: (id: string) =>
-    isDemoMode()
-      ? demoApi.getRide(id)
-      : request<{
-          id: string;
-          status: string;
-          origin_label: string;
-          destination_label: string;
-          route_meters: number;
-          route_polyline?: string;
-          quoted_price_mxn: string;
-          passenger_count: number;
-          created_at: string;
-          driver_arrived_at: string | null;
-        }>(`/rides/${id}`),
-  availableRides: () =>
-    isDemoMode() ? demoApi.availableRides() : request<{ rides: any[] }>("/driver/rides/available"),
-  myActiveDriverRide: () =>
-    isDemoMode()
-      ? demoApi.myActiveDriverRide()
-      : request<{ ride: any | null }>("/driver/rides/mine"),
+    request<{
+      id: string;
+      status: string;
+      origin_label: string;
+      destination_label: string;
+      origin_lat?: number;
+      origin_lng?: number;
+      destination_lat?: number;
+      destination_lng?: number;
+      route_meters: number;
+      route_polyline?: string;
+      quoted_price_mxn: string;
+      passenger_count: number;
+      created_at: string;
+      driver_arrived_at: string | null;
+    }>(`/rides/${id}`),
+
+  availableRides: () => request<{ rides: any[] }>("/driver/rides/available"),
+
+  myActiveDriverRide: () => request<{ ride: any | null }>("/driver/rides/mine"),
+
   acceptRide: (id: string) =>
-    isDemoMode()
-      ? demoApi.acceptRide(id)
-      : request(`/driver/rides/${id}/accept`, { method: "POST", body: "{}" }),
+    request<any>(`/driver/rides/${id}/accept`, { method: "POST", body: "{}" }),
+
   markDriverArrived: (id: string) =>
-    isDemoMode()
-      ? demoApi.markDriverArrived(id)
-      : request(`/driver/rides/${id}/arrived`, { method: "POST", body: "{}" }),
+    request<any>(`/driver/rides/${id}/arrived`, { method: "POST", body: "{}" }),
+
   startRide: (id: string) =>
-    isDemoMode()
-      ? demoApi.startRide(id)
-      : request(`/driver/rides/${id}/start`, { method: "POST", body: "{}" }),
+    request<any>(`/driver/rides/${id}/start`, { method: "POST", body: "{}" }),
+
   completeRide: (id: string) =>
-    isDemoMode()
-      ? demoApi.completeRide(id)
-      : request(`/driver/rides/${id}/complete`, { method: "POST", body: "{}" }),
-  sendRideSOS: (id: string, location?: { latitude: number; longitude: number }) =>
-    isDemoMode()
-      ? demoApi.sendRideSOS(id, location)
-      : request<{ success: boolean; message: string }>(`/rides/${id}/sos`, {
-          method: "POST",
-          body: JSON.stringify(location ? { location } : {})
-        }),
-  reportRideIncident: (id: string, category: string, description: string) =>
-    isDemoMode()
-      ? demoApi.reportRideIncident(id, category, description)
-      : request<{ incident: any; message: string }>(`/rides/${id}/incidents`, {
-          method: "POST",
-          body: JSON.stringify({ category, description })
-        }),
-  createRideShare: (id: string) =>
-    isDemoMode()
-      ? demoApi.createRideShare(id)
-      : request<{ id: string; url: string; expiresAt: string; expiresInHours: number }>(
-          `/rides/${id}/share`,
-          { method: "POST", body: "{}" }
-        ),
-  revokeRideShare: (id: string, shareId: string) =>
-    isDemoMode()
-      ? demoApi.revokeRideShare(id, shareId)
-      : request(`/rides/${id}/share/${shareId}`, { method: "DELETE" }),
-  adminSecurityIncidents: () =>
-    isDemoMode()
-      ? demoApi.adminSecurityIncidents()
-      : request<{ incidents: any[] }>("/admin/security/incidents"),
-  adminDashboardSummary: () =>
-    isDemoMode()
-      ? demoApi.adminDashboardSummary()
-      : request<{
-          drivers: {
-            authorized: number;
-            suspended: number;
-            pending: number;
-            total_applications: number;
-          };
-          rides: {
-            available: number;
-            active: number;
-            completed_today: number;
-            cancelled_today: number;
-          };
-          openIncidents: number;
-          capacity: number;
-          generatedAt: string;
-        }>("/admin/drivers/dashboard/summary"),
-  adminRideMonitor: () =>
-    isDemoMode()
-      ? demoApi.adminRideMonitor()
-      : request<{ rides: any[]; generatedAt: string; gpsFreshnessSeconds: number }>(
-          "/admin/drivers/monitor/rides"
-        ),
-  adminReports: (from: string, to: string, groupBy: "day" | "week" | "month") =>
-    isDemoMode()
-      ? demoApi.adminReports(from, to, groupBy)
-      : request<any>(
-          `/admin/drivers/reports?from=${encodeURIComponent(from)}&to=${encodeURIComponent(to)}&groupBy=${groupBy}`
-        ),
-  adminDriverRoster: (status?: string) =>
-    isDemoMode()
-      ? demoApi.adminDriverRoster(status)
-      : request<{ drivers: any[] }>(
-          `/admin/drivers/drivers${status ? `?status=${encodeURIComponent(status)}` : ""}`
-        ),
-  addDriverSanction: (id: string, type: "warning" | "suspension", reason: string) =>
-    isDemoMode()
-      ? demoApi.addDriverSanction(id, type, reason)
-      : request(`/admin/drivers/drivers/${id}/sanctions`, {
-          method: "POST",
-          body: JSON.stringify({ type, reason })
-        }),
-  liftDriverSanction: (id: string, sanctionId: string, note: string) =>
-    isDemoMode()
-      ? demoApi.liftDriverSanction(id, sanctionId, note)
-      : request(`/admin/drivers/drivers/${id}/sanctions/${sanctionId}/lift`, {
-          method: "POST",
-          body: JSON.stringify({ note })
-        }),
-  listDriverSanctions: (id: string) =>
-    isDemoMode()
-      ? demoApi.listDriverSanctions(id)
-      : request<{ sanctions: any[] }>(`/admin/drivers/drivers/${id}/sanctions`),
-  updateSecurityIncident: (id: string, status: string, adminNotes: string) =>
-    isDemoMode()
-      ? demoApi.updateSecurityIncident(id, status, adminNotes)
-      : request(`/admin/security/incidents/${id}`, {
-          method: "PATCH",
-          body: JSON.stringify({ status, adminNotes })
-        }),
-  submitRideRating: (id: string, stars: number, comment: string) =>
-    isDemoMode()
-      ? demoApi.submitRideRating(id, stars, comment)
-      : request<{ rating: any; ratedUser: { average: number; count: number } }>(
-          `/rides/${id}/ratings`,
-          { method: "POST", body: JSON.stringify({ stars, comment }) }
-        ),
-  getRideRatingStatus: (id: string) =>
-    isDemoMode()
-      ? demoApi.getRideRatingStatus(id)
-      : request<{
-          completed: boolean;
-          ratedByMe: boolean;
-          myRating: any;
-          rateeAverage: number;
-          rateeRatingCount: number;
-        }>(`/rides/${id}/ratings`),
+    request<any>(`/driver/rides/${id}/complete`, { method: "POST", body: "{}" }),
+
   cancelRide: (id: string) =>
-    isDemoMode()
-      ? demoApi.cancelRide(id)
-      : request(`/rides/${id}/cancel`, { method: "POST", body: "{}" }),
-  getRideMessages: (id: string) =>
-    isDemoMode()
-      ? demoApi.getRideMessages(id)
-      : request<{
-          messages: {
-            id: string;
-            sender_id: string;
-            is_mine: boolean;
-            body: string;
-            created_at: string;
-          }[];
-        }>(`/rides/${id}/messages`),
-  sendRideMessage: (id: string, body: string) =>
-    isDemoMode()
-      ? demoApi.sendRideMessage(id, body)
-      : request(`/rides/${id}/messages`, { method: "POST", body: JSON.stringify({ body }) }),
+    request<any>(`/rides/${id}/cancel`, { method: "POST", body: "{}" }),
+
   updateRideLocation: (id: string, latitude: number, longitude: number) =>
-    isDemoMode()
-      ? demoApi.updateRideLocation(id, latitude, longitude)
-      : request(`/rides/${id}/location`, {
-          method: "POST",
-          body: JSON.stringify({ latitude, longitude })
-        }),
+    request<{ success: boolean }>(`/rides/${id}/location`, {
+      method: "POST",
+      body: JSON.stringify({ latitude, longitude })
+    }),
+
   getRideLocation: (id: string) =>
-    isDemoMode()
-      ? demoApi.getRideLocation(id)
-      : request<{ location: { latitude: number; longitude: number; recorded_at: string } | null }>(
-          `/rides/${id}/location`
-        ),
-  listApplications: (status?: string) =>
-    isDemoMode()
-      ? demoApi.listApplications(status)
-      : request<{ applications: Application[] }>(
-          `/admin/drivers/applications${status ? `?status=${encodeURIComponent(status)}` : ""}`
-        ),
-  getApplication: (id: string) =>
-    isDemoMode()
-      ? demoApi.getApplication(id)
-      : request<ApplicationDetail>(`/admin/drivers/applications/${id}`),
-  documentUrl: (id: string) =>
-    isDemoMode()
-      ? demoApi.documentUrl(id)
-      : request<{ url: string; expiresInSeconds: number }>(
-          `/admin/drivers/documents/${id}/view`
-        ),
-  verifyDocument: (id: string, decision: "approved" | "correction_required") =>
-    isDemoMode()
-      ? demoApi.verifyDocument(id, decision)
-      : request(`/admin/drivers/documents/${id}/verify`, {
-          method: "POST",
-          body: JSON.stringify({ decision })
-        }),
-  approve: (id: string) =>
-    isDemoMode()
-      ? demoApi.approve(id)
-      : request(`/admin/drivers/applications/${id}/approve`, { method: "POST", body: "{}" }),
-  correction: (id: string, reason: string) =>
-    isDemoMode()
-      ? demoApi.correction(id, reason)
-      : request(`/admin/drivers/applications/${id}/correction`, {
-          method: "POST",
-          body: JSON.stringify({ reason })
-        }),
-  reject: (id: string, reason: string) =>
-    isDemoMode()
-      ? demoApi.reject(id, reason)
-      : request(`/admin/drivers/applications/${id}/reject`, {
-          method: "POST",
-          body: JSON.stringify({ reason })
-        }),
+    request<{ location: { latitude: number; longitude: number; recorded_at: string } | null }>(
+      `/rides/${id}/location`
+    ),
+
+  getRideMessages: (id: string) =>
+    request<{
+      messages: {
+        id: string;
+        sender_id: string;
+        is_mine: boolean;
+        body: string;
+        created_at: string;
+      }[];
+    }>(`/rides/${id}/messages`),
+
+  sendRideMessage: (id: string, body: string) =>
+    request<any>(`/rides/${id}/messages`, {
+      method: "POST",
+      body: JSON.stringify({ body })
+    }),
+
+  createRideShare: (id: string) =>
+    request<{ id: string; url: string; expiresAt: string; expiresInHours: number }>(
+      `/rides/${id}/share`,
+      { method: "POST", body: "{}" }
+    ),
+
+  revokeRideShare: (id: string, shareId: string) =>
+    request<any>(`/rides/${id}/share/${shareId}`, { method: "DELETE" }),
+
+  sendRideSOS: (id: string, location?: { latitude: number; longitude: number }) =>
+    request<{ success: boolean; message: string }>(`/rides/${id}/sos`, {
+      method: "POST",
+      body: JSON.stringify(location ? { location } : {})
+    }),
+
+  reportRideIncident: (id: string, category: string, description: string) =>
+    request<{ incident: any; message: string }>(`/rides/${id}/incidents`, {
+      method: "POST",
+      body: JSON.stringify({ category, description })
+    }),
+
+  submitRideRating: (id: string, stars: number, comment: string) =>
+    request<{ rating: any; ratedUser: { average: number; count: number } }>(
+      `/rides/${id}/ratings`,
+      { method: "POST", body: JSON.stringify({ stars, comment }) }
+    ),
+
+  getRideRatingStatus: (id: string) =>
+    request<{
+      completed: boolean;
+      ratedByMe: boolean;
+      myRating: any;
+      rateeAverage: number;
+      rateeRatingCount: number;
+    }>(`/rides/${id}/ratings`),
+
   createDriverApplication: () =>
-    isDemoMode()
-      ? demoApi.createDriverApplication()
-      : request<{ applicationId: string; status: DriverStatus }>("/driver/applications", {
-          method: "POST",
-          body: "{}"
-        }),
+    request<{ applicationId: string; status: DriverStatus }>("/driver/applications", {
+      method: "POST",
+      body: "{}"
+    }),
+
   myDriverApplication: () =>
-    isDemoMode()
-      ? demoApi.myDriverApplication()
-      : request<{
-          id: string;
-          status: DriverStatus;
-          rejection_reason?: string | null;
-          documents: Document[];
-        }>("/driver/applications/mine"),
+    request<{
+      id: string;
+      status: DriverStatus;
+      rejection_reason?: string | null;
+      documents: DocumentItem[];
+    }>("/driver/applications/mine"),
+
   uploadDocument: (applicationId: string, side: "front" | "back", file: File) => {
-    if (isDemoMode()) return demoApi.uploadDocument(applicationId, side, file);
     const data = new FormData();
     data.append("file", file);
-    return request(`/driver/applications/${applicationId}/documents/${side}`, {
+    return request<{
+      success: boolean;
+      documentType: string;
+      verificationStatus: string;
+      applicationStatus: DriverStatus;
+    }>(`/driver/applications/${applicationId}/documents/${side}`, {
       method: "POST",
       body: data
     });
-  }
+  },
+
+  adminSystemHealth: () =>
+    request<{
+      status: string;
+      version: string;
+      nodeEnv: string;
+      database: string;
+      storage: {
+        bucket: string;
+        region: string;
+        customEndpoint: boolean;
+        sseAes256: boolean;
+        signedUrlTtlSeconds: number;
+      };
+      integrations: {
+        googleMapsConfigured: boolean;
+        firebasePushConfigured: boolean;
+        twilioVerifyConfigured: boolean;
+      };
+      metrics: {
+        startedAt: string;
+        uptimeSeconds: number;
+        totalRequests: number;
+        http5xxCount: number;
+        dbErrorCount: number;
+        memoryRssMb: number;
+        recentErrors: Array<{
+          timestamp: string;
+          event: string;
+          requestId?: string;
+          path?: string;
+          statusCode?: number;
+          message: string;
+        }>;
+      };
+      generatedAt: string;
+    }>("/admin/drivers/system/health"),
+
+  adminDashboardSummary: () =>
+    request<{
+      drivers: {
+        authorized: number;
+        suspended: number;
+        pending: number;
+        total_applications: number;
+      };
+      rides: {
+        available: number;
+        active: number;
+        completed_today: number;
+        cancelled_today: number;
+      };
+      openIncidents: number;
+      capacity: number;
+      generatedAt: string;
+    }>("/admin/drivers/dashboard/summary"),
+
+  adminRideMonitor: () =>
+    request<{ rides: any[]; generatedAt: string; gpsFreshnessSeconds: number }>(
+      "/admin/drivers/monitor/rides"
+    ),
+
+  adminReports: (from: string, to: string, groupBy: "day" | "week" | "month") =>
+    request<any>(
+      `/admin/drivers/reports?from=${encodeURIComponent(from)}&to=${encodeURIComponent(to)}&groupBy=${groupBy}`
+    ),
+
+  adminDriverRoster: (status?: string) =>
+    request<{ drivers: any[] }>(
+      `/admin/drivers/drivers${status ? `?status=${encodeURIComponent(status)}` : ""}`
+    ),
+
+  addDriverSanction: (id: string, type: "warning" | "suspension", reason: string) =>
+    request(`/admin/drivers/drivers/${id}/sanctions`, {
+      method: "POST",
+      body: JSON.stringify({ type, reason })
+    }),
+
+  liftDriverSanction: (id: string, sanctionId: string, note: string) =>
+    request(`/admin/drivers/drivers/${id}/sanctions/${sanctionId}/lift`, {
+      method: "POST",
+      body: JSON.stringify({ note })
+    }),
+
+  listDriverSanctions: (id: string) =>
+    request<{ sanctions: any[] }>(`/admin/drivers/drivers/${id}/sanctions`),
+
+  adminSecurityIncidents: () =>
+    request<{ incidents: any[] }>("/admin/security/incidents"),
+
+  updateSecurityIncident: (id: string, status: string, adminNotes: string) =>
+    request(`/admin/security/incidents/${id}`, {
+      method: "PATCH",
+      body: JSON.stringify({ status, adminNotes })
+    }),
+
+  listApplications: (status?: string) =>
+    request<{ applications: Application[] }>(
+      `/admin/drivers/applications${status ? `?status=${encodeURIComponent(status)}` : ""}`
+    ),
+
+  getApplication: (id: string) =>
+    request<ApplicationDetail>(`/admin/drivers/applications/${id}`),
+
+  documentUrl: (id: string) =>
+    request<{ url: string; expiresInSeconds: number }>(
+      `/admin/drivers/documents/${id}/view`
+    ),
+
+  verifyDocument: (id: string, decision: "approved" | "correction_required") =>
+    request<{ success: boolean; documentStatus: string; applicationStatus: DriverStatus }>(
+      `/admin/drivers/documents/${id}/verify`,
+      {
+        method: "POST",
+        body: JSON.stringify({ decision })
+      }
+    ),
+
+  approve: (id: string) =>
+    request<{ success: boolean; status: DriverStatus }>(
+      `/admin/drivers/applications/${id}/approve`,
+      { method: "POST", body: "{}" }
+    ),
+
+  correction: (id: string, reason: string) =>
+    request<{ success: boolean; status: DriverStatus }>(
+      `/admin/drivers/applications/${id}/correction`,
+      {
+        method: "POST",
+        body: JSON.stringify({ reason })
+      }
+    ),
+
+  reject: (id: string, reason: string) =>
+    request<{ success: boolean; status: DriverStatus }>(
+      `/admin/drivers/applications/${id}/reject`,
+      {
+        method: "POST",
+        body: JSON.stringify({ reason })
+      }
+    )
 };

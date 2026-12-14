@@ -7,7 +7,6 @@ import { fileURLToPath } from "node:url";
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const rootDir = path.resolve(__dirname, "..");
 
-// Carga dist/domain.js si ya fue compilado por tsc; de lo contrario evalúa los módulos fuente transpiliándolos ligeros para validación local sin dependencias externas.
 async function loadDomainModule() {
   const distPath = path.join(rootDir, "dist", "domain.js");
   if (fs.existsSync(distPath)) {
@@ -28,6 +27,14 @@ async function loadDomainModule() {
   return import(dataUrl);
 }
 
+async function loadLoggerModule() {
+  const distPath = path.join(rootDir, "dist", "logger.js");
+  if (fs.existsSync(distPath)) {
+    return import(distPath);
+  }
+  throw new Error("Compila primero con npm run build para verificar dist/logger.js");
+}
+
 async function loadWebUtilsModule() {
   const tsSource = fs.readFileSync(path.join(rootDir, "web", "src", "utils.ts"), "utf8");
   const jsSource = tsSource
@@ -46,10 +53,10 @@ async function loadWebUtilsModule() {
 test("Tarifa RUTA ($15 MXN/km) coincide con redondeo exacto en centavos sin deriva flotante", async () => {
   const { priceForMeters } = await loadDomainModule();
   assert.equal(priceForMeters(1000), 15.0);
-  assert.equal(priceForMeters(1001), 15.02); // 15.015 -> 15.02 half-up
+  assert.equal(priceForMeters(1001), 15.02);
   assert.equal(priceForMeters(2500), 37.5);
-  assert.equal(priceForMeters(3333), 50.0); // 3333 * 0.015 = 49.995 -> 50.00
-  assert.equal(priceForMeters(1), 0.02); // 0.015 -> 0.02
+  assert.equal(priceForMeters(3333), 50.0);
+  assert.equal(priceForMeters(1), 0.02);
 
   for (let m = 1; m <= 2000; m++) {
     const jsPrice = priceForMeters(m);
@@ -149,6 +156,7 @@ test("Integridad estructural de migraciones SQL (000 a 017) y configuración CI/
   assert.match(netlifyToml, /base\s*=\s*"web"/);
   assert.match(netlifyToml, /publish\s*=\s*"dist"/);
   assert.match(netlifyToml, /X-Content-Type-Options\s*=\s*"nosniff"/);
+  assert.match(netlifyToml, /Strict-Transport-Security/);
 });
 
 test("Fase 2 — Alineación estricta de versiones entre Backend, Frontend, Android y CI", async () => {
@@ -161,26 +169,16 @@ test("Fase 2 — Alineación estricta de versiones entre Backend, Frontend, Andr
     "utf8"
   );
 
-  assert.equal(rootPkg.version, APP_VERSION, "package.json raíz debe coincidir con APP_VERSION");
-  assert.equal(webPkg.version, APP_VERSION, "web/package.json debe coincidir con APP_VERSION");
-  assert.ok(
-    webHtml.includes(`v${APP_VERSION}`),
-    `web/index.html debe reflejar v${APP_VERSION}`
-  );
+  assert.equal(rootPkg.version, APP_VERSION);
+  assert.equal(webPkg.version, APP_VERSION);
+  assert.ok(webHtml.includes(`v${APP_VERSION}`));
 
   const versionNameMatch = /versionName\s*=\s*"([^"]+)"/.exec(gradleKts);
   const versionCodeMatch = /versionCode\s*=\s*(\d+)/.exec(gradleKts);
-  assert.ok(versionNameMatch, "android/app/build.gradle.kts debe declarar versionName");
-  assert.ok(versionCodeMatch, "android/app/build.gradle.kts debe declarar versionCode");
-  assert.equal(
-    versionNameMatch[1],
-    APP_VERSION,
-    "versionName de Android debe coincidir exactamente con APP_VERSION"
-  );
-  assert.ok(
-    Number(versionCodeMatch[1]) >= 18,
-    "versionCode debe ser >= 18 para permitir actualización sobre v34.4.0 (versionCode 17)"
-  );
+  assert.ok(versionNameMatch);
+  assert.ok(versionCodeMatch);
+  assert.equal(versionNameMatch[1], APP_VERSION);
+  assert.ok(Number(versionCodeMatch[1]) >= 18);
 });
 
 test("Fase 2 — Seguridad Android, firma permanente vía GitHub Secrets y ausencia de contraseñas fijas", () => {
@@ -255,33 +253,25 @@ test("Fase 2 — Seguridad Android, firma permanente vía GitHub Secrets y ausen
     "utf8"
   );
 
-  // 1. CI sin generación efímera de llaves, sin contraseñas fijas y sin filtración de código fuente en Releases
-  assert.doesNotMatch(ciYml, /keytool\s+-genkeypair/, "CI jamás debe generar llaves efímeras");
-  assert.doesNotMatch(ciYml, /-storepass\s+\S+/, "CI no debe contener -storepass fijo");
-  assert.doesNotMatch(ciYml, /-keypass\s+\S+/, "CI no debe contener -keypass fijo");
-  assert.doesNotMatch(ciYml, /POSTGRES_PASSWORD:/, "CI no debe contener contraseñas fijas en YAML");
-  assert.doesNotMatch(ciYml, /\.zip/, "CI no debe publicar archivos .zip del código fuente en Releases");
-  assert.match(ciYml, /secrets\.RUTA_KEYSTORE_BASE64/, "CI debe usar RUTA_KEYSTORE_BASE64");
-  assert.match(ciYml, /secrets\.RUTA_KEYSTORE_PASSWORD/, "CI debe usar RUTA_KEYSTORE_PASSWORD");
-  assert.match(ciYml, /secrets\.RUTA_KEY_ALIAS/, "CI debe usar RUTA_KEY_ALIAS");
-  assert.match(ciYml, /secrets\.RUTA_KEY_PASSWORD/, "CI debe usar RUTA_KEY_PASSWORD");
+  assert.doesNotMatch(ciYml, /keytool\s+-genkeypair/);
+  assert.doesNotMatch(ciYml, /-storepass\s+\S+/);
+  assert.doesNotMatch(ciYml, /-keypass\s+\S+/);
+  assert.doesNotMatch(ciYml, /POSTGRES_PASSWORD:/);
+  assert.doesNotMatch(ciYml, /\.zip/);
+  assert.match(ciYml, /secrets\.RUTA_KEYSTORE_BASE64/);
+  assert.match(ciYml, /secrets\.RUTA_KEYSTORE_PASSWORD/);
+  assert.match(ciYml, /secrets\.RUTA_KEY_ALIAS/);
+  assert.match(ciYml, /secrets\.RUTA_KEY_PASSWORD/);
 
-  // 2. Gradle Release bloquea fallback silencioso a llave debug y activa ofuscación/reducción R8
-  assert.doesNotMatch(
-    gradleKts,
-    /signingConfigs\.getByName\("debug"\)/,
-    "Release jamás debe caer silenciosamente a firma debug"
-  );
-  assert.match(gradleKts, /throw GradleException/, "Gradle debe abortar Release sin keystore permanente");
-  assert.match(gradleKts, /isMinifyEnabled\s*=\s*true/, "Release debe activar R8 minify");
+  assert.doesNotMatch(gradleKts, /signingConfigs\.getByName\("debug"\)/);
+  assert.match(gradleKts, /throw GradleException/);
+  assert.match(gradleKts, /isMinifyEnabled\s*=\s*true/);
 
-  // 3. .gitignore protege keystores, llaves privadas y google-services.json
   for (const pattern of ["*.jks", "*.keystore", "*.p12", "*.pem", "*.key", "google-services.json", "ruta.properties"]) {
-    assert.ok(rootGitignore.includes(pattern), `.gitignore raíz debe bloquear ${pattern}`);
-    assert.ok(androidGitignore.includes(pattern), `android/.gitignore debe bloquear ${pattern}`);
+    assert.ok(rootGitignore.includes(pattern));
+    assert.ok(androidGitignore.includes(pattern));
   }
 
-  // 4. Hardening de AndroidManifest, red HTTPS, no-backup, teclado SDK 35 y guardias nativas
   assert.match(manifestXml, /android:allowBackup="false"/);
   assert.match(manifestXml, /android:fullBackupContent="false"/);
   assert.match(manifestXml, /android:dataExtractionRules="@xml\/data_extraction_rules"/);
@@ -297,4 +287,53 @@ test("Fase 2 — Seguridad Android, firma permanente vía GitHub Secrets y ausen
   assert.match(mainActivityKt, /FLAG_SECURE/);
   assert.match(nativeBridgeKt, /FirebaseApp\.getApps\(context\)\.isEmpty\(\)/);
   assert.match(nativeBridgeKt, /VISIBILITY_PRIVATE/);
+});
+
+test("Fase 3 — Infraestructura Real: eliminación total de ntfy.sh/demoApi/localStorage provisional, lockfiles y redacción de logs", async () => {
+  const webSrcDir = path.join(rootDir, "web", "src");
+
+  // 1. Archivos provisionales eliminados definitivamente
+  for (const removedFile of ["proSync.ts", "proTypes.ts", "demoApi.ts"]) {
+    assert.equal(
+      fs.existsSync(path.join(webSrcDir, removedFile)),
+      false,
+      `${removedFile} debe haber sido eliminado en Fase 3`
+    );
+  }
+
+  // 2. Cero rastros de ntfy.sh, hash maestro cliente EXPECTED_K2, localStorage provisional, OSRM o redondeo de tarifas en web/src
+  const webFiles = fs
+    .readdirSync(webSrcDir)
+    .filter((f) => f.endsWith(".ts") || f.endsWith(".tsx"));
+  assert.ok(webFiles.length >= 7);
+
+  for (const file of webFiles) {
+    const content = fs.readFileSync(path.join(webSrcDir, file), "utf8");
+    assert.doesNotMatch(content, /ntfy\.sh|ruta_puebla_v/i, `Prohibido ntfy.sh en ${file}`);
+    assert.doesNotMatch(content, /EXPECTED_K2|unlockAdmin/, `Prohibido hash admin cliente en ${file}`);
+    assert.doesNotMatch(content, /demoApi|isDemoMode/, `Prohibido modo demo en ${file}`);
+    assert.doesNotMatch(content, /localStorage/, `Prohibido localStorage provisional en ${file}`);
+    assert.doesNotMatch(content, /project-osrm|calcOsrm/, `Prohibido OSRM/Haversine en ${file}`);
+    assert.doesNotMatch(content, /roundUpToTen|calcRutaFare/, `Prohibida tarifa escalonada/redondeada en ${file}`);
+  }
+
+  // 3. Todas las vistas principales consumen exclusivamente ./api
+  for (const viewFile of ["App.tsx", "AuthView.tsx", "PassengerView.tsx", "ProDriverView.tsx", "AdminPanel.tsx"]) {
+    const content = fs.readFileSync(path.join(webSrcDir, viewFile), "utf8");
+    assert.match(content, /from\s+"\.\/api"/, `${viewFile} debe conectarse a ./api`);
+  }
+
+  // 4. Lockfiles reproducibles presentes
+  assert.equal(fs.existsSync(path.join(rootDir, "package-lock.json")), true);
+  assert.equal(fs.existsSync(path.join(rootDir, "web", "package-lock.json")), true);
+
+  // 5. Redacción automática de PII y tokens en el logger estructurado
+  const { redactSensitiveText } = await loadLoggerModule();
+  const masked = redactSensitiveText(
+    "Error con Authorization: Bearer eyJhbGciOiJIUzI1NiJ9.payload.sig para +522213195743"
+  );
+  assert.doesNotMatch(masked, /eyJhbGciOiJIUzI1NiJ9/);
+  assert.doesNotMatch(masked, /221319/);
+  assert.match(masked, /Bearer \[REDACTED\]/);
+  assert.match(masked, /\+52\*{6}5743/);
 });

@@ -1,147 +1,757 @@
-import { useState } from "react";
-import { Avatar } from "./CameraBox";
-import { gmapsUrl, postRide, wazeUrl } from "./proSync";
-import { loadLocalDocs, makeMicroThumb, saveLocalDocs, uploadMedia } from "./proTypes";
-import type { NavApp, Ride, UserProfile } from "./proTypes";
+import { useEffect, useRef, useState } from "react";
+import { api, getAccessToken } from "./api";
+import type { AuthenticatedUser, DocumentItem, DriverStatus } from "./api";
+import { IneUploadSlot, LiveCameraModal } from "./CameraBox";
+
+type NavApp = "waze" | "gmaps";
 
 interface Props {
-  user: UserProfile; onUpdateNav: (nav: NavApp) => void;
-  online: boolean; onToggleOnline: () => void;
-  earnings: number; onAddEarn: (amt: number) => void;
-  openRides: Ride[]; activeRide: Ride | null;
-  onIgnore: (id: string) => void; onToast: (ic: string, t: string, b: string) => void;
-  onZoom: (src: string, title: string) => void;
+  user: AuthenticatedUser;
+  onActivePolylineChange: (encoded: string) => void;
+  onToast: (icon: string, title: string, body: string) => void;
 }
 
-export function ProDriverView({ user, onUpdateNav, online, onToggleOnline, earnings, onAddEarn, openRides, activeRide, onIgnore, onToast, onZoom }: Props) {
-  const [pinInput, setPinInput] = useState("");
-  const [chatTxt, setChatTxt] = useState("");
-  const [acceptingId, setAcceptingId] = useState<string | null>(null);
-  const isNative = Boolean(window.RutaNative);
-  const pref = user.navApp || "waze";
+function buildWazeHref(lat?: number, lng?: number, label?: string): string {
+  if (typeof lat === "number" && typeof lng === "number") {
+    return `https://waze.com/ul?ll=${lat}%2C${lng}&navigate=yes`;
+  }
+  return `https://waze.com/ul?q=${encodeURIComponent(label || "Puebla")}&navigate=yes`;
+}
 
-  const sendMsg = () => {
-    if (!chatTxt.trim() || !activeRide) return;
-    const msgs = [...(activeRide.msgs || []), { id: "m" + Date.now(), role: "driver" as const, name: user.name, text: chatTxt.trim() }];
-    setChatTxt(""); void postRide({ ...activeRide, msgs });
-  };
+function buildGoogleMapsHref(
+  destLat?: number,
+  destLng?: number,
+  destLabel?: string,
+  origLat?: number,
+  origLng?: number
+): string {
+  const destParam =
+    typeof destLat === "number" && typeof destLng === "number"
+      ? `${destLat},${destLng}`
+      : encodeURIComponent(destLabel || "Puebla");
+  const origParam =
+    typeof origLat === "number" && typeof origLng === "number"
+      ? `&origin=${origLat},${origLng}`
+      : "";
+  return `https://www.google.com/maps/dir/?api=1${origParam}&destination=${destParam}&travelmode=driving`;
+}
 
-  const acceptRide = async (r: Ride) => {
-    setAcceptingId(r.id);
-    const docs = loadLocalDocs(user.id);
-    const freshUrl = docs.selfie ? await uploadMedia(docs.selfie, `${user.id}_selfie`) : (user.selfieUrl || "");
-    const thumb = docs.selfieThumb || user.selfieThumb || (docs.selfie ? await makeMicroThumb(docs.selfie) : undefined);
-    if (docs.selfie && freshUrl) saveLocalDocs(user.id, { ...docs, selfieUrl: freshUrl, selfieThumb: thumb });
-    await postRide({
-      ...r, status: "accepted",
-      driverId: user.id, driverName: user.name, driverPhone: user.phone,
-      driverPhoto: freshUrl || user.selfieUrl, driverThumb: thumb,
-      vehicle: user.vehicle, plates: user.plates
-    });
-    setAcceptingId(null);
-  };
-
-  const navBtns = (lat: number, lng: number) => (
-    <div className="navGrid">
-      <a className={pref === "waze" ? "wazeBtn pref" : "wazeBtn"} href={wazeUrl(lat, lng)} target={isNative ? undefined : "_blank"} rel="noreferrer">🟣 Ir con Waze</a>
-      <a className={pref === "gmaps" ? "gmapsBtn pref" : "gmapsBtn"} href={gmapsUrl(lat, lng)} target={isNative ? undefined : "_blank"} rel="noreferrer">🔵 Google Maps</a>
-    </div>
+export function ProDriverView({ user, onActivePolylineChange, onToast }: Props) {
+  const [applicationId, setApplicationId] = useState<string>(user.driverApplication?.id || "");
+  const [driverStatus, setDriverStatus] = useState<DriverStatus>(
+    user.driverApplication?.status || "documentation_incomplete"
   );
+  const [rejectionReason, setRejectionReason] = useState<string | null>(
+    user.driverApplication?.rejectionReason || null
+  );
+  const [documents, setDocuments] = useState<DocumentItem[]>([]);
+  const [loadingDossier, setLoadingDossier] = useState(true);
+  const [uploadingSide, setUploadingSide] = useState<"front" | "back" | null>(null);
+  const [cameraSide, setCameraSide] = useState<"front" | "back" | null>(null);
+
+  const [online, setOnline] = useState(true);
+  const [navPref, setNavPref] = useState<NavApp>("waze");
+  const [availableRides, setAvailableRides] = useState<any[]>([]);
+  const [activeRide, setActiveRide] = useState<any | null>(null);
+  const [acceptingId, setAcceptingId] = useState<string | null>(null);
+  const [actionBusy, setActionBusy] = useState(false);
+
+  const [messages, setMessages] = useState<
+    Array<{ id: string; sender_id: string; is_mine: boolean; body: string; created_at: string }>
+  >([]);
+  const [chatDraft, setChatDraft] = useState("");
+  const [sendingChat, setSendingChat] = useState(false);
+
+  const [completedRideForRating, setCompletedRideForRating] = useState<any | null>(null);
+  const [stars, setStars] = useState(5);
+  const [ratingComment, setRatingComment] = useState("");
+  const [submittingRating, setSubmittingRating] = useState(false);
+
+  const [errMsg, setErrMsg] = useState("");
+  const pollBusyRef = useRef(false);
+  const chatBusyRef = useRef(false);
+
+  const refreshDossier = async () => {
+    setLoadingDossier(true);
+    setErrMsg("");
+    try {
+      const mine = await api.myDriverApplication().catch(async (err) => {
+        if (err?.status === 404) {
+          const created = await api.createDriverApplication();
+          return {
+            id: created.applicationId,
+            status: created.status,
+            rejection_reason: null,
+            documents: []
+          };
+        }
+        throw err;
+      });
+      setApplicationId(mine.id);
+      setDriverStatus(mine.status);
+      setRejectionReason(mine.rejection_reason ?? null);
+      setDocuments(mine.documents || []);
+    } catch (err: any) {
+      setErrMsg(err?.message || "No se pudo consultar tu expediente de conductor.");
+    } finally {
+      setLoadingDossier(false);
+    }
+  };
+
+  useEffect(() => {
+    void refreshDossier();
+  }, [user.id]);
+
+  const handleUploadIne = async (side: "front" | "back", file: File) => {
+    if (!applicationId) return;
+    setUploadingSide(side);
+    setErrMsg("");
+    try {
+      await api.uploadDocument(applicationId, side, file);
+      onToast(
+        "🪪",
+        side === "front" ? "INE Frente cargada" : "INE Reverso cargada",
+        "Guardada en almacenamiento privado para revisión administrativa."
+      );
+      await refreshDossier();
+    } catch (err: any) {
+      setErrMsg(err?.message || "No fue posible cargar la fotografía de tu INE.");
+    } finally {
+      setUploadingSide(null);
+    }
+  };
+
+  // Sincronización periódica cada 5s sin solapamiento para conductores autorizados
+  useEffect(() => {
+    if (driverStatus !== "authorized") return;
+
+    let cancelled = false;
+    const syncRides = async () => {
+      if (pollBusyRef.current) return;
+      pollBusyRef.current = true;
+      try {
+        const mine = await api.myActiveDriverRide();
+        if (cancelled) return;
+        setActiveRide(mine.ride || null);
+        if (mine.ride?.route_polyline) {
+          onActivePolylineChange(mine.ride.route_polyline);
+        } else if (!mine.ride) {
+          onActivePolylineChange("");
+        }
+
+        if (!mine.ride && online) {
+          const avail = await api.availableRides();
+          if (!cancelled) setAvailableRides(avail.rides || []);
+        } else if (!online) {
+          setAvailableRides([]);
+        }
+      } catch (err: any) {
+        if (err?.status === 403) {
+          void refreshDossier();
+        }
+      } finally {
+        pollBusyRef.current = false;
+      }
+    };
+
+    void syncRides();
+    const timer = window.setInterval(() => void syncRides(), 5000);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
+  }, [driverStatus, online]);
+
+  // Seguimiento GPS durante servicio activo (puente nativo Android + respaldo navegador cada 5s)
+  useEffect(() => {
+    if (!activeRide?.id || !["accepted", "in_progress"].includes(activeRide.status)) {
+      try {
+        window.RutaNative?.stopTracking?.();
+      } catch {
+        // Ignore
+      }
+      return;
+    }
+
+    const token = getAccessToken();
+    try {
+      window.RutaNative?.startTracking?.(activeRide.id, token);
+    } catch {
+      // Ignore outside Android WebView
+    }
+
+    const pushWebGps = () => {
+      navigator.geolocation?.getCurrentPosition(
+        (pos) => {
+          void api
+            .updateRideLocation(activeRide.id, pos.coords.latitude, pos.coords.longitude)
+            .catch(() => {});
+        },
+        () => undefined,
+        { enableHighAccuracy: true, timeout: 5000, maximumAge: 3000 }
+      );
+    };
+
+    pushWebGps();
+    const timer = window.setInterval(pushWebGps, 5000);
+    return () => {
+      window.clearInterval(timer);
+    };
+  }, [activeRide?.id, activeRide?.status]);
+
+  // Chat privado del viaje cada 3s
+  useEffect(() => {
+    if (!activeRide?.id || !["accepted", "in_progress"].includes(activeRide.status)) {
+      setMessages([]);
+      return;
+    }
+
+    let cancelled = false;
+    const syncChat = async () => {
+      if (chatBusyRef.current) return;
+      chatBusyRef.current = true;
+      try {
+        const res = await api.getRideMessages(activeRide.id);
+        if (!cancelled) setMessages(res.messages);
+      } catch {
+        // Ignore
+      } finally {
+        chatBusyRef.current = false;
+      }
+    };
+
+    void syncChat();
+    const timer = window.setInterval(() => void syncChat(), 3000);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
+  }, [activeRide?.id, activeRide?.status]);
+
+  const handleAcceptRide = async (rideId: string) => {
+    setAcceptingId(rideId);
+    setErrMsg("");
+    try {
+      await api.acceptRide(rideId);
+      const mine = await api.myActiveDriverRide();
+      setActiveRide(mine.ride || null);
+      setAvailableRides((prev) => prev.filter((r) => r.id !== rideId));
+      onToast("✅", "Viaje asignado", "La tarifa quedó congelada en PostgreSQL.");
+    } catch (err: any) {
+      if (err?.status === 409) {
+        onToast("⚡", "Viaje ya tomado", err.message || "Otro conductor aceptó primero.");
+        const avail = await api.availableRides().catch(() => ({ rides: [] }));
+        setAvailableRides(avail.rides);
+      } else {
+        setErrMsg(err?.message || "No fue posible aceptar el viaje.");
+      }
+    } finally {
+      setAcceptingId(null);
+    }
+  };
+
+  const handleMarkArrived = async () => {
+    if (!activeRide?.id) return;
+    setActionBusy(true);
+    setErrMsg("");
+    try {
+      await api.markDriverArrived(activeRide.id);
+      const mine = await api.myActiveDriverRide();
+      setActiveRide(mine.ride || null);
+      onToast("📍", "Llegada notificada", "El pasajero recibió aviso de tu llegada.");
+    } catch (err: any) {
+      setErrMsg(err?.message || "No se pudo registrar tu llegada.");
+    } finally {
+      setActionBusy(false);
+    }
+  };
+
+  const handleStartRide = async () => {
+    if (!activeRide?.id) return;
+    setActionBusy(true);
+    setErrMsg("");
+    try {
+      await api.startRide(activeRide.id);
+      const mine = await api.myActiveDriverRide();
+      setActiveRide(mine.ride || null);
+      onToast("🛣️", "Viaje iniciado", "Dirígete al destino acordado.");
+    } catch (err: any) {
+      setErrMsg(err?.message || "No se pudo iniciar el viaje.");
+    } finally {
+      setActionBusy(false);
+    }
+  };
+
+  const handleCompleteRide = async () => {
+    if (!activeRide?.id) return;
+    setActionBusy(true);
+    setErrMsg("");
+    try {
+      const finishedSnapshot = { ...activeRide };
+      await api.completeRide(activeRide.id);
+      try {
+        window.RutaNative?.stopTracking?.();
+      } catch {
+        // Ignore
+      }
+      setActiveRide(null);
+      onActivePolylineChange("");
+      setCompletedRideForRating(finishedSnapshot);
+      onToast(
+        "🏁",
+        "Servicio finalizado",
+        `Importe a cobrar: $${Number(finishedSnapshot.quoted_price_mxn).toFixed(2)} MXN`
+      );
+    } catch (err: any) {
+      setErrMsg(err?.message || "No se pudo finalizar el viaje.");
+    } finally {
+      setActionBusy(false);
+    }
+  };
+
+  const handleSendChat = async () => {
+    if (!activeRide?.id || !chatDraft.trim() || sendingChat) return;
+    setSendingChat(true);
+    try {
+      await api.sendRideMessage(activeRide.id, chatDraft.trim());
+      setChatDraft("");
+      const res = await api.getRideMessages(activeRide.id);
+      setMessages(res.messages);
+    } catch (err: any) {
+      setErrMsg(err?.message || "No se pudo enviar el mensaje.");
+    } finally {
+      setSendingChat(false);
+    }
+  };
+
+  const handleSubmitPassengerRating = async () => {
+    if (!completedRideForRating?.id) return;
+    setSubmittingRating(true);
+    try {
+      await api.submitRideRating(completedRideForRating.id, stars, ratingComment.trim());
+      setCompletedRideForRating(null);
+      setRatingComment("");
+      onToast("⭐", "Evaluación guardada", "Listo para recibir nuevos viajes.");
+    } catch (err: any) {
+      setErrMsg(err?.message || "No se pudo guardar la calificación.");
+    } finally {
+      setSubmittingRating(false);
+    }
+  };
+
+  if (loadingDossier) {
+    return (
+      <div className="card" style={{ textAlign: "center", fontSize: 13.5, fontWeight: 700 }}>
+        Verificando expediente de conductor en servidor…
+      </div>
+    );
+  }
+
+  if (driverStatus !== "authorized") {
+    const frontDoc = documents.find((d) => d.type === "ine_front");
+    const backDoc = documents.find((d) => d.type === "ine_back");
+    const canUpload = !["rejected", "suspended"].includes(driverStatus);
+
+    return (
+      <div className="card" style={{ display: "grid", gap: 12 }}>
+        {cameraSide && (
+          <LiveCameraModal
+            title={
+              cameraSide === "front"
+                ? "Capturar INE Oficial · Frente"
+                : "Capturar INE Oficial · Reverso"
+            }
+            fileName={`ine_${cameraSide}_${Date.now()}.jpg`}
+            onCaptureFile={(file) => void handleUploadIne(cameraSide, file)}
+            onClose={() => setCameraSide(null)}
+          />
+        )}
+
+        <div>
+          <span className="fieldLabel">Expediente de Conductor</span>
+          <h3 style={{ fontSize: 18, fontWeight: 900 }}>
+            {driverStatus === "documentation_incomplete"
+              ? "Carga tu INE oficial por ambos lados"
+              : driverStatus === "correction_required"
+                ? "Se solicitó corrección en tus documentos"
+                : driverStatus === "rejected"
+                  ? "Solicitud no autorizada"
+                  : driverStatus === "suspended"
+                    ? "Cuenta de conductor suspendida"
+                    : "Expediente en revisión administrativa"}
+          </h3>
+          <p style={{ fontSize: 12.5, color: "#475569", marginTop: 4, lineHeight: 1.45 }}>
+            Estado actual: <b>{driverStatus}</b>. Solo los conductores autorizados dentro del cupo máximo de 30 pueden ver y aceptar viajes.
+          </p>
+        </div>
+
+        {rejectionReason && (
+          <div className="statusBanner warn">
+            <b>Observación de administración:</b> {rejectionReason}
+          </div>
+        )}
+
+        {canUpload && (
+          <div className="docGrid">
+            <IneUploadSlot
+              label="INE · Frente"
+              status={frontDoc?.verificationStatus ?? null}
+              uploading={uploadingSide === "front"}
+              onSelectFile={(file) => void handleUploadIne("front", file)}
+              onOpenCamera={() => setCameraSide("front")}
+            />
+            <IneUploadSlot
+              label="INE · Reverso"
+              status={backDoc?.verificationStatus ?? null}
+              uploading={uploadingSide === "back"}
+              onSelectFile={(file) => void handleUploadIne("back", file)}
+              onOpenCamera={() => setCameraSide("back")}
+            />
+          </div>
+        )}
+
+        {errMsg && <div className="statusBanner error">{errMsg}</div>}
+
+        <button type="button" className="btnDark" onClick={() => void refreshDossier()}>
+          Actualizar estado de mi expediente
+        </button>
+      </div>
+    );
+  }
+
+  const isNative = Boolean(window.RutaNative);
 
   return (
-    <div className="card">
-      <div className="driverHero">
-        <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
-          <Avatar userId={user.id} src={user.selfieUrl} thumb={user.selfieThumb} name={user.name} size={46} onZoom={onZoom} />
-          <div>
-            <div style={{ fontSize: 11, fontWeight: 700, color: "#94a3b8", textTransform: "uppercase" }}>Ganancias hoy · {user.plates}</div>
-            <div style={{ fontSize: 22, fontWeight: 900, marginTop: 1 }}>${earnings} MXN</div>
+    <div className="card" style={{ display: "grid", gap: 12 }}>
+      <div className="driverHero" style={{ marginBottom: 0 }}>
+        <div>
+          <div style={{ fontSize: 11, fontWeight: 800, color: "#a7f3d0", textTransform: "uppercase" }}>
+            Conductor Autorizado RUTA
           </div>
+          <div style={{ fontSize: 17, fontWeight: 900, marginTop: 2 }}>{user.fullName}</div>
         </div>
-        <button type="button" onClick={onToggleOnline} style={{ padding: "10px 13px", borderRadius: 11, border: "none", fontWeight: 800, fontSize: 12.5, cursor: "pointer", background: online ? "#ef4444" : "#10b981", color: "#fff" }}>
-          {online ? "Desconectarme" : "Conectarme"}
+        <button
+          type="button"
+          onClick={() => setOnline((v) => !v)}
+          style={{
+            padding: "9px 13px",
+            borderRadius: 11,
+            border: "none",
+            fontWeight: 800,
+            fontSize: 12.5,
+            cursor: "pointer",
+            background: online ? "#ef4444" : "#10b981",
+            color: "#ffffff"
+          }}
+        >
+          {online ? "Pausar recepción" : "Ponerme disponible"}
         </button>
       </div>
 
-      <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: 12, gap: 8 }}>
-        <span style={{ fontSize: 12, fontWeight: 700, color: "#475569" }}>Abrir rutas con:</span>
+      <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
+        <span style={{ fontSize: 12, fontWeight: 700, color: "#475569" }}>Navegador externo:</span>
         <div style={{ display: "flex", gap: 6 }}>
-          <button type="button" className="ghostBtn" style={pref === "waze" ? { background: "#4f46e5", color: "#fff", borderColor: "#4f46e5" } : undefined} onClick={() => onUpdateNav("waze")}>🟣 Waze</button>
-          <button type="button" className="ghostBtn" style={pref === "gmaps" ? { background: "#2563eb", color: "#fff", borderColor: "#2563eb" } : undefined} onClick={() => onUpdateNav("gmaps")}>🔵 Google Maps</button>
+          <button
+            type="button"
+            className="ghostBtn"
+            style={
+              navPref === "waze"
+                ? { background: "#4f46e5", color: "#ffffff", borderColor: "#4f46e5" }
+                : undefined
+            }
+            onClick={() => setNavPref("waze")}
+          >
+            Waze
+          </button>
+          <button
+            type="button"
+            className="ghostBtn"
+            style={
+              navPref === "gmaps"
+                ? { background: "#2563eb", color: "#ffffff", borderColor: "#2563eb" }
+                : undefined
+            }
+            onClick={() => setNavPref("gmaps")}
+          >
+            Google Maps
+          </button>
         </div>
       </div>
 
-      {activeRide ? (
-        <div className="reqItem" style={{ marginBottom: 0 }}>
-          <div className="personBanner" style={{ marginBottom: 10 }}>
-            <Avatar userId={activeRide.passengerId} src={activeRide.passengerPhoto} thumb={activeRide.passengerThumb} name={activeRide.passengerName} size={54} onZoom={onZoom} />
-            <div style={{ flex: 1, minWidth: 0 }}>
-              <div style={{ fontSize: 10.5, fontWeight: 800, color: "#059669", textTransform: "uppercase" }}>Pasajero verificado</div>
-              <b style={{ fontSize: 15, display: "block" }}>{activeRide.passengerName}</b>
-              <strong style={{ fontSize: 13.5, color: "#0f172a" }}>${activeRide.price} MXN · {activeRide.km} km</strong>
-            </div>
-            <a className="ghostBtn" style={{ textDecoration: "none" }} href={`tel:${activeRide.passengerPhone}`}>📞 Llamar</a>
+      {completedRideForRating ? (
+        <div className="reqItem" style={{ marginBottom: 0, display: "grid", gap: 9 }}>
+          <span className="fieldLabel" style={{ marginBottom: 0 }}>
+            Califica al pasajero del viaje finalizado
+          </span>
+          <div style={{ display: "flex", gap: 6 }}>
+            {[1, 2, 3, 4, 5].map((n) => (
+              <button
+                key={n}
+                type="button"
+                className="ghostBtn"
+                style={{
+                  flex: 1,
+                  background: stars >= n ? "#0f172a" : "#ffffff",
+                  color: stars >= n ? "#fbbf24" : "#64748b"
+                }}
+                onClick={() => setStars(n)}
+              >
+                {n} ★
+              </button>
+            ))}
           </div>
-          <div style={{ fontSize: 12.5, color: "#334155", marginBottom: 10 }}>
-            <div><b>Origen:</b> {activeRide.pickup}</div>
-            <div><b>Destino:</b> {activeRide.dest}</div>
+          <input
+            className="textInput"
+            value={ratingComment}
+            onChange={(e) => setRatingComment(e.target.value)}
+            placeholder="Comentario opcional…"
+          />
+          <div className="navGrid">
+            <button
+              type="button"
+              className="ghostBtn"
+              onClick={() => setCompletedRideForRating(null)}
+            >
+              Omitir
+            </button>
+            <button
+              type="button"
+              className="btnPrimary"
+              style={{ height: 42 }}
+              disabled={submittingRating}
+              onClick={() => void handleSubmitPassengerRating()}
+            >
+              Guardar
+            </button>
           </div>
-          {activeRide.status === "accepted" && (
-            <div style={{ display: "grid", gap: 8 }}>
-              {navBtns(activeRide.pickupLat, activeRide.pickupLng)}
-              <button type="button" className="btnDark" onClick={() => void postRide({ ...activeRide, status: "arrived" })}>📍 Ya llegué por el pasajero</button>
+        </div>
+      ) : activeRide ? (
+        <div className="reqItem" style={{ marginBottom: 0, display: "grid", gap: 10 }}>
+          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+            <span className="fieldLabel" style={{ marginBottom: 0, color: "#059669" }}>
+              {activeRide.status === "accepted"
+                ? activeRide.driver_arrived_at
+                  ? "Esperando abordaje del pasajero"
+                  : "En camino por el pasajero"
+                : "Viaje en curso"}
+            </span>
+            <strong style={{ fontSize: 17, color: "#0f172a" }}>
+              ${Number(activeRide.quoted_price_mxn).toFixed(2)} MXN
+            </strong>
+          </div>
+
+          <div style={{ fontSize: 13, color: "#334155", display: "grid", gap: 4 }}>
+            <div>
+              <b>Origen:</b> {activeRide.origin_label}
+            </div>
+            <div>
+              <b>Destino:</b> {activeRide.destination_label}
+            </div>
+            <div>
+              <b>Distancia:</b> {((activeRide.route_meters || 0) / 1000).toFixed(2)} km ·{" "}
+              <b>{activeRide.passenger_count || 1}</b> pasajero(s)
+            </div>
+          </div>
+
+          {activeRide.status === "accepted" ? (
+            <div className="navGrid">
+              <a
+                className={navPref === "waze" ? "wazeBtn pref" : "wazeBtn"}
+                href={buildWazeHref(
+                  activeRide.origin_lat,
+                  activeRide.origin_lng,
+                  activeRide.origin_label
+                )}
+                target={isNative ? undefined : "_blank"}
+                rel="noreferrer"
+              >
+                Waze (Origen)
+              </a>
+              <a
+                className={navPref === "gmaps" ? "gmapsBtn pref" : "gmapsBtn"}
+                href={buildGoogleMapsHref(
+                  activeRide.origin_lat,
+                  activeRide.origin_lng,
+                  activeRide.origin_label
+                )}
+                target={isNative ? undefined : "_blank"}
+                rel="noreferrer"
+              >
+                Maps (Origen)
+              </a>
+            </div>
+          ) : (
+            <div className="navGrid">
+              <a
+                className={navPref === "waze" ? "wazeBtn pref" : "wazeBtn"}
+                href={buildWazeHref(
+                  activeRide.destination_lat,
+                  activeRide.destination_lng,
+                  activeRide.destination_label
+                )}
+                target={isNative ? undefined : "_blank"}
+                rel="noreferrer"
+              >
+                Waze (Destino)
+              </a>
+              <a
+                className={navPref === "gmaps" ? "gmapsBtn pref" : "gmapsBtn"}
+                href={buildGoogleMapsHref(
+                  activeRide.destination_lat,
+                  activeRide.destination_lng,
+                  activeRide.destination_label,
+                  activeRide.origin_lat,
+                  activeRide.origin_lng
+                )}
+                target={isNative ? undefined : "_blank"}
+                rel="noreferrer"
+              >
+                Maps (Destino)
+              </a>
             </div>
           )}
-          {activeRide.status === "arrived" && (
-            <div style={{ display: "grid", gap: 8 }}>
-              {navBtns(activeRide.pickupLat, activeRide.pickupLng)}
-              <div style={{ display: "flex", gap: 7 }}>
-                <input className="textInput" value={pinInput} onChange={(e) => setPinInput(e.target.value.replace(/\D/g, "").slice(0, 4))} maxLength={4} inputMode="numeric" placeholder="PIN 4 dígitos" />
-                <button type="button" className="btnPrimary" style={{ width: "auto", padding: "0 16px" }} onClick={() => pinInput.trim() === activeRide.pin ? void postRide({ ...activeRide, status: "started" }) : onToast("⚠️", "PIN incorrecto", "Confirma el PIN con el pasajero")}>Iniciar</button>
-              </div>
-            </div>
+
+          {activeRide.status === "accepted" && !activeRide.driver_arrived_at && (
+            <button
+              type="button"
+              className="btnDark"
+              disabled={actionBusy}
+              onClick={() => void handleMarkArrived()}
+            >
+              {actionBusy ? "Registrando…" : "Ya llegué al punto de partida"}
+            </button>
           )}
-          {activeRide.status === "started" && (
-            <div style={{ display: "grid", gap: 8 }}>
-              {navBtns(activeRide.destLat, activeRide.destLng)}
-              <button type="button" className="btnPrimary" onClick={() => { onAddEarn(activeRide.price); setPinInput(""); void postRide({ ...activeRide, status: "completed" }); }}>Finalizar y cobrar ${activeRide.price} MXN</button>
-            </div>
+
+          {activeRide.status === "accepted" && activeRide.driver_arrived_at && (
+            <button
+              type="button"
+              className="btnPrimary"
+              disabled={actionBusy}
+              onClick={() => void handleStartRide()}
+            >
+              {actionBusy ? "Iniciando…" : "Iniciar viaje con pasajero a bordo"}
+            </button>
           )}
-          <div style={{ display: "flex", gap: 6, marginTop: 10 }}>
-            <input className="textInput" style={{ padding: "9px 11px", fontSize: 13 }} value={chatTxt} onChange={(e) => setChatTxt(e.target.value)} onKeyDown={(e) => e.key === "Enter" && sendMsg()} placeholder="Mensaje al pasajero…" />
-            <button type="button" className="ghostBtn" onClick={sendMsg}>Enviar</button>
+
+          {activeRide.status === "in_progress" && (
+            <button
+              type="button"
+              className="btnPrimary"
+              disabled={actionBusy}
+              onClick={() => void handleCompleteRide()}
+            >
+              {actionBusy
+                ? "Finalizando…"
+                : `Finalizar servicio · Cobrar $${Number(activeRide.quoted_price_mxn).toFixed(2)} MXN`}
+            </button>
+          )}
+
+          <div
+            style={{
+              borderTop: "1px solid #cbd5e1",
+              paddingTop: 9,
+              display: "grid",
+              gap: 7
+            }}
+          >
+            <span className="fieldLabel" style={{ marginBottom: 0 }}>
+              Chat privado con el pasajero
+            </span>
+            <div style={{ maxHeight: 130, overflowY: "auto", display: "grid", gap: 5, fontSize: 12.5 }}>
+              {messages.length === 0 ? (
+                <span style={{ color: "#64748b" }}>Sin mensajes en este viaje.</span>
+              ) : (
+                messages.map((m) => (
+                  <div
+                    key={m.id}
+                    style={{
+                      justifySelf: m.is_mine ? "end" : "start",
+                      background: m.is_mine ? "#0f172a" : "#ffffff",
+                      color: m.is_mine ? "#ffffff" : "#0f172a",
+                      border: "1px solid #cbd5e1",
+                      padding: "6px 9px",
+                      borderRadius: 10,
+                      maxWidth: "85%"
+                    }}
+                  >
+                    {m.body}
+                  </div>
+                ))
+              )}
+            </div>
+            <div style={{ display: "flex", gap: 6 }}>
+              <input
+                className="textInput"
+                style={{ padding: "8px 10px", fontSize: 13 }}
+                value={chatDraft}
+                onChange={(e) => setChatDraft(e.target.value)}
+                onKeyDown={(e) => e.key === "Enter" && void handleSendChat()}
+                placeholder="Mensaje al pasajero…"
+              />
+              <button
+                type="button"
+                className="ghostBtn"
+                disabled={sendingChat}
+                onClick={() => void handleSendChat()}
+              >
+                Enviar
+              </button>
+            </div>
           </div>
         </div>
       ) : !online ? (
-        <div style={{ textAlign: "center", padding: "14px 8px", color: "#64748b", fontSize: 13.5, fontWeight: 600 }}>Estás desconectado. Conéctate para recibir solicitudes.</div>
-      ) : openRides.length === 0 ? (
-        <div style={{ textAlign: "center", padding: "16px 8px", color: "#475569", fontSize: 13.5, fontWeight: 700 }}>🟢 En línea · Esperando solicitudes de pasajeros…</div>
+        <div style={{ textAlign: "center", padding: "14px 8px", color: "#64748b", fontWeight: 700 }}>
+          Recepción pausada. Activa &ldquo;Ponerme disponible&rdquo; para recibir solicitudes.
+        </div>
+      ) : availableRides.length === 0 ? (
+        <div style={{ textAlign: "center", padding: "16px 8px", color: "#047857", fontWeight: 800 }}>
+          Disponible en línea · Consultando solicitudes cada 5 segundos…
+        </div>
       ) : (
-        <div>
-          <span className="fieldLabel">Solicitudes de servicio ({openRides.length})</span>
-          {openRides.map((r) => (
-            <div key={r.id} className="reqItem">
-              <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 10, marginBottom: 8 }}>
-                <div style={{ display: "flex", alignItems: "center", gap: 10, minWidth: 0 }}>
-                  <Avatar userId={r.passengerId} src={r.passengerPhoto} thumb={r.passengerThumb} name={r.passengerName} size={52} onZoom={onZoom} />
-                  <div style={{ minWidth: 0 }}>
-                    <div style={{ fontSize: 10.5, fontWeight: 800, color: "#059669", textTransform: "uppercase" }}>Pasajero solicitante</div>
-                    <b style={{ fontSize: 15, display: "block" }}>{r.passengerName}</b>
-                  </div>
+        <div style={{ display: "grid", gap: 9 }}>
+          <span className="fieldLabel" style={{ marginBottom: 0 }}>
+            Solicitudes disponibles ({availableRides.length})
+          </span>
+          {availableRides.map((r) => (
+            <div key={r.id} className="reqItem" style={{ marginBottom: 0 }}>
+              <div
+                style={{
+                  display: "flex",
+                  justifyContent: "space-between",
+                  alignItems: "center",
+                  marginBottom: 6
+                }}
+              >
+                <span style={{ fontSize: 12, fontWeight: 800, color: "#059669" }}>
+                  {((r.route_meters || 0) / 1000).toFixed(2)} km · {r.passenger_count || 1} pasajero(s)
+                </span>
+                <strong style={{ fontSize: 17, color: "#0f172a" }}>
+                  ${Number(r.quoted_price_mxn).toFixed(2)} MXN
+                </strong>
+              </div>
+              <div style={{ fontSize: 12.5, color: "#334155", marginBottom: 10 }}>
+                <div>
+                  <b>Origen:</b> {r.origin_label}
                 </div>
-                <strong style={{ fontSize: 15.5, color: "#059669", flexShrink: 0 }}>${r.price} MXN · {r.km} km</strong>
+                <div>
+                  <b>Destino:</b> {r.destination_label}
+                </div>
               </div>
-              <div style={{ fontSize: 12.5, color: "#334155", marginBottom: 10 }}>📍 {r.pickup} → 🏁 {r.dest}</div>
-              <div style={{ display: "grid", gridTemplateColumns: "1fr 2fr", gap: 8 }}>
-                <button type="button" className="ghostBtn" onClick={() => onIgnore(r.id)}>Ignorar</button>
-                <button type="button" className="btnDark" style={{ height: 42 }} disabled={acceptingId === r.id} onClick={() => void acceptRide(r)}>
-                  {acceptingId === r.id ? "Aceptando…" : `Aceptar a ${r.passengerName.split(" ")[0]}`}
-                </button>
-              </div>
+              <button
+                type="button"
+                className="btnDark"
+                style={{ height: 42 }}
+                disabled={acceptingId === r.id}
+                onClick={() => void handleAcceptRide(r.id)}
+              >
+                {acceptingId === r.id ? "Asignando en PostgreSQL…" : "Aceptar viaje"}
+              </button>
             </div>
           ))}
         </div>
       )}
+
+      {errMsg && <div className="statusBanner error">{errMsg}</div>}
     </div>
   );
 }

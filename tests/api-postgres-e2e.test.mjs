@@ -2,7 +2,6 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import crypto from "node:crypto";
 
-// En Node 18 expone WebCrypto global si aún no está definido para jose@6
 if (!globalThis.crypto) {
   globalThis.crypto = crypto.webcrypto;
 }
@@ -40,7 +39,7 @@ function formatIsoDateInTimeZone(date, timeZone) {
   return `${year}-${month}-${day}`;
 }
 
-test("Flujo integral HTTP + PostgreSQL (salud, versión alineada, CORS, revocación JWT, viaje completo, GPS, chat, SOS, calificaciones y reportes)", async (t) => {
+test("Flujo integral HTTP + PostgreSQL (salud, X-Request-Id, /auth/me, monitoreo admin, CORS, revocación JWT, viaje completo, GPS, chat, SOS, calificaciones y reportes)", async (t) => {
   const app = createApp();
   const server = await new Promise((resolve) => {
     const s = app.listen(0, "127.0.0.1", () => resolve(s));
@@ -60,9 +59,10 @@ test("Flujo integral HTTP + PostgreSQL (salud, versión alineada, CORS, revocaci
     await pool.end();
   });
 
-  // 1. Health, readiness & aligned version
+  // 1. Health, readiness, X-Request-Id & aligned version
   const healthRes = await fetch(`${baseUrl}/api/health/ready`);
   assert.equal(healthRes.status, 200);
+  assert.ok(healthRes.headers.get("x-request-id"), "Debe emitir cabecera X-Request-Id");
   const healthBody = await healthRes.json();
   assert.equal(healthBody.status, "ok");
   assert.equal(healthBody.database, "connected");
@@ -121,6 +121,24 @@ test("Flujo integral HTTP + PostgreSQL (salud, versión alineada, CORS, revocaci
     return { status: res.status, data, headers: res.headers };
   };
 
+  // 3b. Fase 3: Verificación de identidad de sesión GET /api/auth/me y monitoreo GET /api/admin/drivers/system/health
+  const unauthMe = await apiCall("/api/auth/me", "");
+  assert.equal(unauthMe.status, 401);
+
+  const passMe = await apiCall("/api/auth/me", passengerToken);
+  assert.equal(passMe.status, 200);
+  assert.equal(passMe.data.user.role, "passenger");
+  assert.equal(passMe.data.user.phone, phone1);
+
+  const nonAdminSysHealth = await apiCall("/api/admin/drivers/system/health", driverToken);
+  assert.equal(nonAdminSysHealth.status, 403);
+
+  const adminSysHealth = await apiCall("/api/admin/drivers/system/health", adminToken);
+  assert.equal(adminSysHealth.status, 200);
+  assert.equal(adminSysHealth.data.database, "connected");
+  assert.equal(adminSysHealth.data.storage.bucket, "ruta-private-documents");
+  assert.equal(adminSysHealth.data.metrics.http5xxCount, 0);
+
   // 4. Validación UUID en rutas parametrizadas (400 en lugar de 500)
   const badUuid = await apiCall("/api/rides/not-a-valid-uuid", passengerToken);
   assert.equal(badUuid.status, 400);
@@ -148,6 +166,11 @@ test("Flujo integral HTTP + PostgreSQL (salud, versión alineada, CORS, revocaci
     )
   ).rows[0].id;
 
+  const mineDocs = await apiCall("/api/driver/applications/mine", driverToken);
+  assert.equal(mineDocs.status, 200);
+  assert.equal(mineDocs.data.documents.length, 2);
+  assert.ok(mineDocs.data.documents.every((d) => typeof d.id === "string"));
+
   const v1 = await apiCall(`/api/admin/drivers/documents/${docFront}/verify`, adminToken, "POST", {
     decision: "correction_required"
   });
@@ -174,6 +197,10 @@ test("Flujo integral HTTP + PostgreSQL (salud, versión alineada, CORS, revocaci
   );
   assert.equal(approved.status, 200);
   assert.equal(approved.data.status, "authorized");
+
+  const driverMeAfterApprove = await apiCall("/api/auth/me", driverToken);
+  assert.equal(driverMeAfterApprove.status, 200);
+  assert.equal(driverMeAfterApprove.data.user.driverApplication.status, "authorized");
 
   const appDetail = await apiCall(`/api/admin/drivers/applications/${applicationId}`, adminToken);
   assert.equal(appDetail.status, 200);
@@ -306,7 +333,7 @@ test("Flujo integral HTTP + PostgreSQL (salud, versión alineada, CORS, revocaci
   });
   assert.equal(dupRate.status, 409);
 
-  // 8. Panel administrativo y reportes America/Mexico_City (independiente de small-icu / full-icu)
+  // 8. Panel administrativo y reportes America/Mexico_City
   const dash = await apiCall("/api/admin/drivers/dashboard/summary", adminToken);
   assert.equal(dash.status, 200);
   assert.ok(dash.data.rides.completed_today >= 1);

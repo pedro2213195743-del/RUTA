@@ -1,211 +1,828 @@
-import { useRef, useState } from "react";
-import { Avatar } from "./CameraBox";
-import { describeRutaTariff, formatColoniaLabel, postRide, searchAddresses } from "./proSync";
-import { loadLocalDocs, makeMicroThumb, saveLocalDocs, uploadMedia } from "./proTypes";
-import type { Hit, Pt, Ride, UserProfile } from "./proTypes";
+import { useEffect, useRef, useState } from "react";
+import { api } from "./api";
+import type { AuthenticatedUser, PlaceCandidate, RouteQuoteOption } from "./api";
+import { decodePolyline, formatDurationLabel, projectPolylineToSvg } from "./utils";
+
+export type MapPoint = {
+  lat: number;
+  lng: number;
+  label: string;
+  accuracyMeters?: number | null;
+};
 
 interface Props {
-  user: UserProfile;
-  origin: Pt;
-  onSetOrigin: (p: Pt) => void;
+  user: AuthenticatedUser;
+  origin: MapPoint;
+  originReady: boolean;
+  onSetOrigin: (pt: MapPoint) => void;
   onLocateGps: () => void;
-  dest: Pt | null;
-  onSetDest: (p: Pt | null) => void;
-  quote: { km: number; min: number; mxn: number } | null;
-  activeRide: Ride | null;
-  onCreatedRide: (r: Ride) => void;
-  onZoom: (src: string, title: string) => void;
+  destination: MapPoint | null;
+  onSetDestination: (pt: MapPoint | null) => void;
+  onActivePolylineChange: (encoded: string) => void;
+  onPeerLocationChange: (pt: { lat: number; lng: number } | null) => void;
+  onToast: (icon: string, title: string, body: string) => void;
 }
 
-function attachNumRef(baseLabel: string, rawNumRef: string): string {
-  const ref = rawNumRef.trim();
-  if (!ref) return baseLabel;
-  const cleanRef = ref.replace(/^#+/, "").trim();
-  if (baseLabel.toLowerCase().includes(cleanRef.toLowerCase())) return baseLabel;
-  const parts = baseLabel.split(",");
-  if (/^[0-9]+[A-Za-z0-9-]*$/.test(cleanRef)) {
-    parts[0] = `${parts[0].trim()} #${cleanRef}`;
-    return parts.join(",");
-  }
-  return `${baseLabel} (${ref})`;
-}
+const ACTIVE_RIDE_SESSION_KEY = "ruta_last_passenger_ride_id";
 
-export function PassengerView({ user, origin, onSetOrigin, onLocateGps, dest, onSetDest, quote, activeRide, onCreatedRide, onZoom }: Props) {
+export function PassengerView({
+  user,
+  origin,
+  originReady,
+  onSetOrigin,
+  onLocateGps,
+  destination,
+  onSetDestination,
+  onActivePolylineChange,
+  onPeerLocationChange,
+  onToast
+}: Props) {
   const [editingOrigin, setEditingOrigin] = useState(false);
-  const [origQuery, setOrigQuery] = useState(""), [origCol, setOrigCol] = useState(""), [origNum, setOrigNum] = useState("");
-  const [origHits, setOrigHits] = useState<Hit[]>([]), [origLoading, setOrigLoading] = useState(false);
+  const [originQuery, setOriginQuery] = useState("");
+  const [originResults, setOriginResults] = useState<PlaceCandidate[]>([]);
+  const [searchingOrigin, setSearchingOrigin] = useState(false);
 
-  const [destQuery, setDestQuery] = useState(""), [destCol, setDestCol] = useState(""), [destNum, setDestNum] = useState("");
-  const [destBaseLabel, setDestBaseLabel] = useState("");
-  const [destHits, setDestHits] = useState<Hit[]>([]);
-  const [loading, setLoading] = useState(false), [sendingRide, setSendingRide] = useState(false);
-  const [chatTxt, setChatTxt] = useState("");
-  const debDest = useRef<number | null>(null);
-  const debOrig = useRef<number | null>(null);
+  const [destQuery, setDestQuery] = useState("");
+  const [destResults, setDestResults] = useState<PlaceCandidate[]>([]);
+  const [searchingDest, setSearchingDest] = useState(false);
 
-  const triggerOrigSearch = (qVal: string, colVal: string, numVal: string, immediate = false) => {
-    if (debOrig.current) window.clearTimeout(debOrig.current);
-    if (qVal.trim().length < 2 && colVal.trim().length < 2) {
-      setOrigHits([]); setOrigLoading(false); return;
-    }
-    setOrigLoading(true);
-    debOrig.current = window.setTimeout(async () => {
-      setOrigHits(await searchAddresses(qVal, origin, colVal, numVal));
-      setOrigLoading(false);
-    }, immediate ? 10 : 280);
-  };
+  const [quotes, setQuotes] = useState<RouteQuoteOption[]>([]);
+  const [selectedQuoteId, setSelectedQuoteId] = useState<string>("");
+  const [quoting, setQuoting] = useState(false);
+  const [passengerCount, setPassengerCount] = useState<number>(1);
+  const [requestingRide, setRequestingRide] = useState(false);
 
-  const triggerDestSearch = (qVal: string, colVal: string, numVal: string, immediate = false) => {
-    if (debDest.current) window.clearTimeout(debDest.current);
-    if (qVal.trim().length < 2 && colVal.trim().length < 2) {
-      setDestHits([]); setLoading(false); return;
-    }
-    setLoading(true);
-    debDest.current = window.setTimeout(async () => {
-      setDestHits(await searchAddresses(qVal, origin, colVal, numVal));
-      setLoading(false);
-    }, immediate ? 10 : 280);
-  };
+  const [activeRide, setActiveRide] = useState<any | null>(null);
+  const [messages, setMessages] = useState<
+    Array<{ id: string; sender_id: string; is_mine: boolean; body: string; created_at: string }>
+  >([]);
+  const [chatDraft, setChatDraft] = useState("");
+  const [sendingChat, setSendingChat] = useState(false);
 
-  const sendChat = () => {
-    if (!chatTxt.trim() || !activeRide) return;
-    const msgs = [...(activeRide.msgs || []), { id: "m" + Date.now(), role: "passenger" as const, name: user.name, text: chatTxt.trim() }];
-    setChatTxt(""); void postRide({ ...activeRide, msgs });
-  };
+  const [shareInfo, setShareInfo] = useState<{ id: string; url: string; expiresAt: string } | null>(
+    null
+  );
+  const [showIncidentModal, setShowIncidentModal] = useState(false);
+  const [incidentCategory, setIncidentCategory] = useState("safety");
+  const [incidentDesc, setIncidentDesc] = useState("");
+  const [submittingIncident, setSubmittingIncident] = useState(false);
 
-  const requestTaxi = async () => {
-    if (!dest || !quote || sendingRide) return;
-    setSendingRide(true);
-    const docs = loadLocalDocs(user.id);
-    const freshUrl = docs.selfie ? await uploadMedia(docs.selfie, `${user.id}_selfie`) : (user.selfieUrl || "");
-    const thumb = docs.selfieThumb || user.selfieThumb || (docs.selfie ? await makeMicroThumb(docs.selfie) : undefined);
-    if (docs.selfie && freshUrl) saveLocalDocs(user.id, { ...docs, selfieUrl: freshUrl, selfieThumb: thumb });
-    const finalDestLabel = attachNumRef(destBaseLabel || dest.label, destNum);
-    const nr: Ride = {
-      id: `r_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`, status: "searching",
-      pin: String(Math.floor(1000 + Math.random() * 9000)),
-      passengerId: user.id, passengerName: user.name, passengerPhone: user.phone,
-      passengerPhoto: freshUrl || user.selfieUrl, passengerThumb: thumb,
-      pickup: origin.label, pickupLat: origin.lat, pickupLng: origin.lng,
-      dest: finalDestLabel, destLat: dest.lat, destLng: dest.lng,
-      km: quote.km, min: quote.min, price: quote.mxn, msgs: [], updatedAt: Date.now()
+  const [ratingStatus, setRatingStatus] = useState<{
+    completed: boolean;
+    ratedByMe: boolean;
+  } | null>(null);
+  const [stars, setStars] = useState(5);
+  const [ratingComment, setRatingComment] = useState("");
+  const [submittingRating, setSubmittingRating] = useState(false);
+
+  const [errMsg, setErrMsg] = useState("");
+  const pollBusyRef = useRef(false);
+  const chatPollBusyRef = useRef(false);
+
+  // Recuperar viaje activo desde PostgreSQL al iniciar o recargar
+  useEffect(() => {
+    let cancelled = false;
+    const restore = async () => {
+      try {
+        const res = await api.myActivePassengerRide();
+        if (!cancelled && res.ride) {
+          setActiveRide(res.ride);
+          try {
+            sessionStorage.setItem(ACTIVE_RIDE_SESSION_KEY, res.ride.id);
+          } catch {
+            // Ignore
+          }
+          if (res.ride.route_polyline) {
+            onActivePolylineChange(res.ride.route_polyline);
+          }
+          return;
+        }
+        const lastId = sessionStorage.getItem(ACTIVE_RIDE_SESSION_KEY);
+        if (lastId) {
+          const prev = await api.getRide(lastId).catch(() => null);
+          if (!cancelled && prev && prev.status === "completed") {
+            const rStatus = await api.getRideRatingStatus(lastId).catch(() => null);
+            if (!cancelled && rStatus && !rStatus.ratedByMe) {
+              setActiveRide(prev);
+              setRatingStatus({ completed: true, ratedByMe: false });
+            }
+          }
+        }
+      } catch {
+        // Ignore startup check failure
+      }
     };
-    setSendingRide(false);
-    onCreatedRide(nr); void postRide(nr);
+    void restore();
+    return () => {
+      cancelled = true;
+    };
+  }, [user.id]);
+
+  // Cotizar automáticamente con Google Routes en el backend cuando cambian origen y destino válidos
+  useEffect(() => {
+    if (activeRide || !destination || !originReady) {
+      setQuotes([]);
+      setSelectedQuoteId("");
+      if (!activeRide) onActivePolylineChange("");
+      return;
+    }
+
+    let cancelled = false;
+    const runQuote = async () => {
+      setQuoting(true);
+      setErrMsg("");
+      try {
+        const res = await api.quoteRoute({
+          origin: { latitude: origin.lat, longitude: origin.lng },
+          destination: { latitude: destination.lat, longitude: destination.lng },
+          originLabel: origin.label,
+          destinationLabel: destination.label
+        });
+        if (cancelled) return;
+        setQuotes(res.routes);
+        const first = res.routes[0];
+        setSelectedQuoteId(first?.quoteId || "");
+        onActivePolylineChange(first?.encodedPolyline || "");
+      } catch (err: any) {
+        if (!cancelled) {
+          setQuotes([]);
+          setSelectedQuoteId("");
+          onActivePolylineChange("");
+          setErrMsg(err?.message || "No fue posible cotizar una ruta válida por carretera.");
+        }
+      } finally {
+        if (!cancelled) setQuoting(false);
+      }
+    };
+    void runQuote();
+    return () => {
+      cancelled = true;
+    };
+  }, [origin.lat, origin.lng, originReady, destination?.lat, destination?.lng, Boolean(activeRide)]);
+
+  // Polling sin solapamiento del estado del viaje y ubicación GPS del conductor cada 5 segundos
+  useEffect(() => {
+    if (!activeRide?.id) {
+      onPeerLocationChange(null);
+      return;
+    }
+
+    let cancelled = false;
+    const syncRide = async () => {
+      if (pollBusyRef.current) return;
+      pollBusyRef.current = true;
+      try {
+        const fresh = await api.getRide(activeRide.id);
+        if (cancelled) return;
+        setActiveRide((prev: any) => {
+          if (prev && prev.status !== fresh.status) {
+            if (fresh.status === "accepted") {
+              onToast("🚘", "Conductor asignado", "Un conductor autorizado aceptó tu viaje.");
+            } else if (fresh.status === "in_progress") {
+              onToast("🛣️", "Viaje en curso", `Rumbo a ${fresh.destination_label}`);
+            } else if (fresh.status === "completed") {
+              onToast("🏁", "Viaje finalizado", `Tarifa congelada: $${fresh.quoted_price_mxn} MXN`);
+            }
+          }
+          return { ...prev, ...fresh };
+        });
+
+        if (fresh.route_polyline) {
+          onActivePolylineChange(fresh.route_polyline);
+        }
+
+        if (["accepted", "in_progress"].includes(fresh.status)) {
+          const loc = await api.getRideLocation(activeRide.id).catch(() => null);
+          if (!cancelled && loc?.location) {
+            onPeerLocationChange({
+              lat: loc.location.latitude,
+              lng: loc.location.longitude
+            });
+          }
+        } else {
+          onPeerLocationChange(null);
+        }
+
+        if (fresh.status === "completed") {
+          const rs = await api.getRideRatingStatus(activeRide.id).catch(() => null);
+          if (!cancelled && rs) {
+            setRatingStatus({ completed: rs.completed, ratedByMe: rs.ratedByMe });
+          }
+        }
+      } catch {
+        // Reintento en siguiente ciclo
+      } finally {
+        pollBusyRef.current = false;
+      }
+    };
+
+    void syncRide();
+    const timer = window.setInterval(() => void syncRide(), 5000);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
+  }, [activeRide?.id]);
+
+  // Polling del chat privado vinculado al ride_id cada 3 segundos mientras el viaje está aceptado o en curso
+  useEffect(() => {
+    if (!activeRide?.id || !["accepted", "in_progress"].includes(activeRide.status)) {
+      setMessages([]);
+      return;
+    }
+
+    let cancelled = false;
+    const syncChat = async () => {
+      if (chatPollBusyRef.current) return;
+      chatPollBusyRef.current = true;
+      try {
+        const res = await api.getRideMessages(activeRide.id);
+        if (!cancelled) setMessages(res.messages);
+      } catch {
+        // Ignore transient chat errors
+      } finally {
+        chatPollBusyRef.current = false;
+      }
+    };
+
+    void syncChat();
+    const timer = window.setInterval(() => void syncChat(), 3000);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
+  }, [activeRide?.id, activeRide?.status]);
+
+  const handleSearchOrigin = async () => {
+    if (originQuery.trim().length < 2) return;
+    setSearchingOrigin(true);
+    setErrMsg("");
+    try {
+      const res = await api.searchPlaces(originQuery.trim());
+      setOriginResults(res.places);
+    } catch (err: any) {
+      setErrMsg(err?.message || "No fue posible buscar la ubicación de origen.");
+    } finally {
+      setSearchingOrigin(false);
+    }
+  };
+
+  const handleSearchDest = async () => {
+    if (destQuery.trim().length < 2) return;
+    setSearchingDest(true);
+    setErrMsg("");
+    try {
+      const res = await api.searchPlaces(destQuery.trim());
+      setDestResults(res.places);
+    } catch (err: any) {
+      setErrMsg(err?.message || "No fue posible buscar el destino.");
+    } finally {
+      setSearchingDest(false);
+    }
+  };
+
+  const handleRequestRide = async () => {
+    const selected = quotes.find((q) => q.quoteId === selectedQuoteId) || quotes[0];
+    if (!selected || !originReady || !destination) {
+      setErrMsg("Selecciona un origen y destino con ruta válida antes de solicitar.");
+      return;
+    }
+    setRequestingRide(true);
+    setErrMsg("");
+    try {
+      const created = await api.requestRide(selected.quoteId, passengerCount);
+      const detail = await api.getRide(created.id).catch(() => ({
+        ...created,
+        origin_label: origin.label,
+        destination_label: destination.label,
+        passenger_count: passengerCount,
+        driver_arrived_at: null
+      }));
+      setActiveRide(detail);
+      setRatingStatus(null);
+      setShareInfo(null);
+      try {
+        sessionStorage.setItem(ACTIVE_RIDE_SESSION_KEY, created.id);
+      } catch {
+        // Ignore
+      }
+      onToast("🚕", "Solicitud publicada", "Notificando a los conductores autorizados.");
+    } catch (err: any) {
+      if (err?.status === 409 && err?.data?.activeRideId) {
+        const existing = await api.getRide(err.data.activeRideId).catch(() => null);
+        if (existing) setActiveRide(existing);
+      }
+      setErrMsg(err?.message || "No fue posible registrar la solicitud de viaje.");
+    } finally {
+      setRequestingRide(false);
+    }
+  };
+
+  const handleCancelRide = async () => {
+    if (!activeRide?.id) return;
+    setErrMsg("");
+    try {
+      await api.cancelRide(activeRide.id);
+      setActiveRide(null);
+      setMessages([]);
+      setShareInfo(null);
+      onPeerLocationChange(null);
+      onActivePolylineChange("");
+      try {
+        sessionStorage.removeItem(ACTIVE_RIDE_SESSION_KEY);
+      } catch {
+        // Ignore
+      }
+      onToast("ℹ️", "Solicitud cancelada", "Tu viaje fue cancelado correctamente.");
+    } catch (err: any) {
+      setErrMsg(err?.message || "No fue posible cancelar el viaje.");
+    }
+  };
+
+  const handleSendChat = async () => {
+    if (!activeRide?.id || !chatDraft.trim() || sendingChat) return;
+    setSendingChat(true);
+    try {
+      await api.sendRideMessage(activeRide.id, chatDraft.trim());
+      setChatDraft("");
+      const res = await api.getRideMessages(activeRide.id);
+      setMessages(res.messages);
+    } catch (err: any) {
+      setErrMsg(err?.message || "No se pudo enviar el mensaje.");
+    } finally {
+      setSendingChat(false);
+    }
+  };
+
+  const handleShareRide = async () => {
+    if (!activeRide?.id) return;
+    try {
+      const created = await api.createRideShare(activeRide.id);
+      setShareInfo(created);
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(created.url).catch(() => {});
+      }
+      onToast("🔗", "Enlace temporal creado", "Enlace revocable listo para compartir.");
+    } catch (err: any) {
+      setErrMsg(err?.message || "No se pudo generar el enlace de seguimiento.");
+    }
+  };
+
+  const handleRevokeShare = async () => {
+    if (!activeRide?.id || !shareInfo?.id) return;
+    try {
+      await api.revokeRideShare(activeRide.id, shareInfo.id);
+      setShareInfo(null);
+      onToast("🔒", "Enlace revocado", "El enlace compartido dejó de estar activo.");
+    } catch (err: any) {
+      setErrMsg(err?.message || "No se pudo revocar el enlace.");
+    }
+  };
+
+  const handleSOS = async () => {
+    if (!activeRide?.id) return;
+    try {
+      const res = await api.sendRideSOS(activeRide.id, {
+        latitude: origin.lat,
+        longitude: origin.lng
+      });
+      onToast("🚨", "Alerta SOS registrada", res.message || "En emergencia real llama al 911.");
+    } catch (err: any) {
+      setErrMsg(err?.message || "No se pudo enviar la alerta SOS.");
+    }
+  };
+
+  const handleSubmitIncident = async () => {
+    if (!activeRide?.id || incidentDesc.trim().length < 10) {
+      setErrMsg("Describe el incidente con al menos 10 caracteres.");
+      return;
+    }
+    setSubmittingIncident(true);
+    try {
+      const res = await api.reportRideIncident(
+        activeRide.id,
+        incidentCategory,
+        incidentDesc.trim()
+      );
+      setShowIncidentModal(false);
+      setIncidentDesc("");
+      onToast("🛡️", "Reporte enviado", res.message || "Administración revisará el incidente.");
+    } catch (err: any) {
+      setErrMsg(err?.message || "No se pudo registrar el reporte.");
+    } finally {
+      setSubmittingIncident(false);
+    }
+  };
+
+  const handleSubmitRating = async () => {
+    if (!activeRide?.id) return;
+    setSubmittingRating(true);
+    setErrMsg("");
+    try {
+      await api.submitRideRating(activeRide.id, stars, ratingComment.trim());
+      setRatingStatus({ completed: true, ratedByMe: true });
+      onToast("⭐", "Calificación registrada", "Gracias por evaluar tu servicio.");
+    } catch (err: any) {
+      setErrMsg(err?.message || "No se pudo guardar tu calificación.");
+    } finally {
+      setSubmittingRating(false);
+    }
+  };
+
+  const closeCompletedRide = () => {
+    setActiveRide(null);
+    setRatingStatus(null);
+    setRatingComment("");
+    setMessages([]);
+    setShareInfo(null);
+    onSetDestination(null);
+    onActivePolylineChange("");
+    onPeerLocationChange(null);
+    try {
+      sessionStorage.removeItem(ACTIVE_RIDE_SESSION_KEY);
+    } catch {
+      // Ignore
+    }
   };
 
   if (activeRide) {
+    const statusLabel =
+      activeRide.status === "available"
+        ? "Esperando que un conductor autorizado acepte…"
+        : activeRide.status === "accepted"
+          ? activeRide.driver_arrived_at
+            ? "Tu conductor ya llegó al punto de partida"
+            : "Conductor confirmado en camino"
+          : activeRide.status === "in_progress"
+            ? "Viaje en curso hacia tu destino"
+            : activeRide.status === "completed"
+              ? "Servicio finalizado"
+              : "Viaje cancelado";
+
     return (
-      <div className="card" style={{ display: "grid", gap: 10 }}>
-        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+      <div className="card" style={{ display: "grid", gap: 11 }}>
+        <div>
+          <span className="fieldLabel" style={{ color: "#059669" }}>
+            Estado de tu viaje
+          </span>
+          <div style={{ fontSize: 16, fontWeight: 900 }}>{statusLabel}</div>
+        </div>
+
+        <div
+          style={{
+            background: "#f8fafc",
+            border: "1px solid #cbd5e1",
+            borderRadius: 14,
+            padding: "10px 12px",
+            fontSize: 13,
+            display: "grid",
+            gap: 5
+          }}
+        >
           <div>
-            <span style={{ fontSize: 11.5, fontWeight: 800, color: "#059669", textTransform: "uppercase" }}>
-              {activeRide.status === "searching" ? "📡 Buscando conductor disponible…" : activeRide.status === "accepted" ? "🚘 Conductor en camino" : activeRide.status === "arrived" ? "📍 ¡Tu conductor ya está afuera!" : "🛣️ En viaje a tu destino"}
-            </span>
-            <div style={{ fontSize: 15, fontWeight: 800, marginTop: 2 }}>{activeRide.dest}</div>
+            <b>Origen:</b> {activeRide.origin_label}
           </div>
-          <div style={{ background: "#0f172a", color: "#fff", padding: "6px 12px", borderRadius: 12, textAlign: "center" }}>
-            <div style={{ fontSize: 9.5, opacity: 0.75, fontWeight: 800 }}>PIN</div>
-            <div style={{ fontSize: 17, fontWeight: 900 }}>{activeRide.pin}</div>
+          <div>
+            <b>Destino:</b> {activeRide.destination_label}
+          </div>
+          <div style={{ display: "flex", justifyContent: "space-between", marginTop: 4 }}>
+            <span>
+              Distancia: <b>{((activeRide.route_meters || 0) / 1000).toFixed(2)} km</b> ·{" "}
+              <b>{activeRide.passenger_count || 1}</b> pasajero(s)
+            </span>
+            <strong style={{ color: "#0f172a", fontSize: 15 }}>
+              ${Number(activeRide.quoted_price_mxn).toFixed(2)} MXN
+            </strong>
           </div>
         </div>
 
-        {activeRide.driverName ? (
-          <div className="personBanner" style={{ background: "#ecfdf5", borderColor: "#10b981" }}>
-            <Avatar userId={activeRide.driverId} src={activeRide.driverPhoto} thumb={activeRide.driverThumb} name={activeRide.driverName} size={56} onZoom={onZoom} />
-            <div style={{ flex: 1, minWidth: 0 }}>
-              <div style={{ fontSize: 10.5, fontWeight: 800, color: "#047857", textTransform: "uppercase" }}>Tu conductor asignado</div>
-              <b style={{ fontSize: 15, display: "block" }}>{activeRide.driverName}</b>
-              <div style={{ fontSize: 12, color: "#334155" }}>{activeRide.vehicle} · Placas <b>{activeRide.plates}</b></div>
+        {["accepted", "in_progress"].includes(activeRide.status) && (
+          <div
+            style={{
+              border: "1px solid #e2e8f0",
+              borderRadius: 14,
+              padding: 11,
+              background: "#ffffff",
+              display: "grid",
+              gap: 8
+            }}
+          >
+            <span className="fieldLabel" style={{ marginBottom: 0 }}>
+              Chat privado del viaje
+            </span>
+            <div
+              style={{
+                maxHeight: 150,
+                overflowY: "auto",
+                display: "grid",
+                gap: 6,
+                fontSize: 12.5
+              }}
+            >
+              {messages.length === 0 ? (
+                <span style={{ color: "#64748b" }}>
+                  Coordina detalles de recogida con tu conductor asignado.
+                </span>
+              ) : (
+                messages.map((m) => (
+                  <div
+                    key={m.id}
+                    style={{
+                      justifySelf: m.is_mine ? "end" : "start",
+                      background: m.is_mine ? "#0f172a" : "#f1f5f9",
+                      color: m.is_mine ? "#ffffff" : "#0f172a",
+                      padding: "7px 10px",
+                      borderRadius: 11,
+                      maxWidth: "85%"
+                    }}
+                  >
+                    {m.body}
+                  </div>
+                ))
+              )}
             </div>
-            {activeRide.driverPhone && <a className="ghostBtn" style={{ textDecoration: "none", background: "#fff" }} href={`tel:${activeRide.driverPhone}`}>📞 Llamar</a>}
-          </div>
-        ) : (
-          <div className="personBanner">
-            <Avatar userId={user.id} src={activeRide.passengerPhoto || user.selfieUrl} thumb={activeRide.passengerThumb || user.selfieThumb} name={user.name} size={46} onZoom={onZoom} />
-            <div style={{ flex: 1, minWidth: 0 }}>
-              <b style={{ fontSize: 13.5, display: "block" }}>{user.name}</b>
-              <span style={{ fontSize: 11.5, color: "#64748b" }}>Los conductores cercanos ven tu foto y nombre</span>
+            <div style={{ display: "flex", gap: 6 }}>
+              <input
+                className="textInput"
+                style={{ padding: "9px 11px", fontSize: 13 }}
+                value={chatDraft}
+                onChange={(e) => setChatDraft(e.target.value)}
+                onKeyDown={(e) => e.key === "Enter" && void handleSendChat()}
+                placeholder="Escribe un mensaje privado…"
+              />
+              <button
+                type="button"
+                className="ghostBtn"
+                disabled={sendingChat}
+                onClick={() => void handleSendChat()}
+              >
+                Enviar
+              </button>
             </div>
           </div>
         )}
 
-        {activeRide.status !== "searching" && (
-          <div style={{ display: "flex", gap: 6 }}>
-            <input className="textInput" style={{ padding: "9px 11px", fontSize: 13.5 }} value={chatTxt} onChange={(e) => setChatTxt(e.target.value)} onKeyDown={(e) => e.key === "Enter" && sendChat()} placeholder="Mensaje al conductor…" />
-            <button type="button" className="ghostBtn" onClick={sendChat}>Enviar</button>
+        {["accepted", "in_progress"].includes(activeRide.status) && (
+          <div style={{ display: "grid", gap: 8 }}>
+            <div className="navGrid">
+              <button type="button" className="ghostBtn" onClick={() => void handleShareRide()}>
+                Compartir viaje
+              </button>
+              <button
+                type="button"
+                className="ghostBtn"
+                style={{ color: "#b91c1c", borderColor: "#fecaca", background: "#fef2f2" }}
+                onClick={() => void handleSOS()}
+              >
+                Alerta SOS (911)
+              </button>
+            </div>
+
+            {shareInfo && (
+              <div
+                style={{
+                  background: "#ecfdf5",
+                  border: "1px solid #a7f3d0",
+                  borderRadius: 12,
+                  padding: "8px 10px",
+                  fontSize: 12,
+                  display: "grid",
+                  gap: 6
+                }}
+              >
+                <div style={{ wordBreak: "break-all" }}>
+                  <b>Enlace activo:</b> {shareInfo.url}
+                </div>
+                <button
+                  type="button"
+                  className="ghostBtn"
+                  onClick={() => void handleRevokeShare()}
+                >
+                  Revocar enlace compartido
+                </button>
+              </div>
+            )}
+
+            <button
+              type="button"
+              className="ghostBtn"
+              onClick={() => setShowIncidentModal((v) => !v)}
+            >
+              {showIncidentModal ? "Cerrar reporte" : "Reportar incidente a administración"}
+            </button>
+
+            {showIncidentModal && (
+              <div
+                style={{
+                  background: "#f8fafc",
+                  border: "1px solid #cbd5e1",
+                  borderRadius: 12,
+                  padding: 10,
+                  display: "grid",
+                  gap: 8
+                }}
+              >
+                <select
+                  className="textInput"
+                  value={incidentCategory}
+                  onChange={(e) => setIncidentCategory(e.target.value)}
+                >
+                  <option value="safety">Seguridad</option>
+                  <option value="conduct">Conducta</option>
+                  <option value="vehicle">Estado del vehículo</option>
+                  <option value="payment">Cobro / Tarifa</option>
+                  <option value="route">Desvío de ruta</option>
+                  <option value="other">Otro</option>
+                </select>
+                <textarea
+                  className="textInput"
+                  rows={3}
+                  value={incidentDesc}
+                  onChange={(e) => setIncidentDesc(e.target.value)}
+                  placeholder="Describe lo sucedido (mínimo 10 caracteres)…"
+                />
+                <button
+                  type="button"
+                  className="btnDark"
+                  disabled={submittingIncident}
+                  onClick={() => void handleSubmitIncident()}
+                >
+                  {submittingIncident ? "Enviando…" : "Enviar reporte privado"}
+                </button>
+              </div>
+            )}
           </div>
         )}
-        {activeRide.status !== "started" && (
-          <button type="button" className="ghostBtn" style={{ width: "100%", padding: 10 }} onClick={() => { void postRide({ ...activeRide, status: "cancelled", cancelledBy: "passenger" }); onSetDest(null); setDestQuery(""); setDestCol(""); setDestNum(""); setDestBaseLabel(""); }}>
+
+        {activeRide.status === "available" && (
+          <button
+            type="button"
+            className="ghostBtn"
+            style={{ color: "#b91c1c", borderColor: "#fecaca" }}
+            onClick={() => void handleCancelRide()}
+          >
             Cancelar solicitud
           </button>
         )}
+
+        {activeRide.status === "completed" && (
+          <div
+            style={{
+              background: "#f8fafc",
+              border: "1.5px solid #cbd5e1",
+              borderRadius: 14,
+              padding: 12,
+              display: "grid",
+              gap: 9
+            }}
+          >
+            {!ratingStatus?.ratedByMe ? (
+              <>
+                <span className="fieldLabel" style={{ marginBottom: 0 }}>
+                  Califica a tu conductor
+                </span>
+                <div style={{ display: "flex", gap: 6 }}>
+                  {[1, 2, 3, 4, 5].map((n) => (
+                    <button
+                      key={n}
+                      type="button"
+                      className="ghostBtn"
+                      style={{
+                        flex: 1,
+                        background: stars >= n ? "#0f172a" : "#ffffff",
+                        color: stars >= n ? "#fbbf24" : "#64748b"
+                      }}
+                      onClick={() => setStars(n)}
+                    >
+                      {n} ★
+                    </button>
+                  ))}
+                </div>
+                <input
+                  className="textInput"
+                  value={ratingComment}
+                  onChange={(e) => setRatingComment(e.target.value)}
+                  placeholder="Comentario opcional sobre el viaje…"
+                />
+                <button
+                  type="button"
+                  className="btnPrimary"
+                  disabled={submittingRating}
+                  onClick={() => void handleSubmitRating()}
+                >
+                  {submittingRating ? "Guardando…" : "Enviar calificación"}
+                </button>
+              </>
+            ) : (
+              <div style={{ fontSize: 13, fontWeight: 700, color: "#047857" }}>
+                Tu calificación fue registrada en el historial del viaje.
+              </div>
+            )}
+            <button type="button" className="btnDark" onClick={closeCompletedRide}>
+              Solicitar un nuevo viaje
+            </button>
+          </div>
+        )}
+
+        {errMsg && <div className="statusBanner error">{errMsg}</div>}
       </div>
     );
   }
 
-  const renderHitRow = (h: Hit, icon: string, onPick: () => void, idx: number) => (
-    <button key={idx} type="button" className="suggestItem" onClick={onPick}>
-      <span style={{ marginTop: 2 }}>{icon}</span>
-      <div style={{ minWidth: 0, flex: 1 }}>
-        <b>{h.name}</b>
-        {h.colonia && <span className="coloniaBadge">{formatColoniaLabel(h.colonia)}</span>}
-        <small>{h.sub}</small>
-      </div>
-    </button>
-  );
+  const selectedQuote = quotes.find((q) => q.quoteId === selectedQuoteId) || quotes[0] || null;
+  const svgPreview = selectedQuote
+    ? projectPolylineToSvg(decodePolyline(selectedQuote.encodedPolyline))
+    : null;
 
   return (
-    <div className="card" style={{ display: "grid", gap: 11 }}>
-      <div style={{ background: "#f8fafc", border: "1px solid #e2e8f0", borderRadius: 14, padding: "9px 11px" }}>
+    <div className="card" style={{ display: "grid", gap: 12 }}>
+      <div
+        style={{
+          background: "#f8fafc",
+          border: "1px solid #e2e8f0",
+          borderRadius: 14,
+          padding: "10px 12px"
+        }}
+      >
         <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-          <span className="fieldLabel" style={{ marginBottom: 0, color: "#059669" }}>● Punto de partida</span>
-          <div style={{ display: "flex", gap: 5 }}>
-            <button type="button" className="ghostBtn" style={{ padding: "4px 8px", fontSize: 11 }} onClick={() => { setEditingOrigin(false); onLocateGps(); }}>📍 GPS</button>
-            <button type="button" className="ghostBtn" style={{ padding: "4px 8px", fontSize: 11 }} onClick={() => setEditingOrigin((v) => !v)}>{editingOrigin ? "Cerrar" : "Escribir"}</button>
+          <span className="fieldLabel" style={{ marginBottom: 0, color: "#059669" }}>
+            Punto de partida
+          </span>
+          <div style={{ display: "flex", gap: 6 }}>
+            <button
+              type="button"
+              className="ghostBtn"
+              style={{ padding: "4px 9px", fontSize: 11.5 }}
+              onClick={() => {
+                setEditingOrigin(false);
+                onLocateGps();
+              }}
+            >
+              GPS
+            </button>
+            <button
+              type="button"
+              className="ghostBtn"
+              style={{ padding: "4px 9px", fontSize: 11.5 }}
+              onClick={() => setEditingOrigin((v) => !v)}
+            >
+              {editingOrigin ? "Cerrar" : "Buscar"}
+            </button>
           </div>
         </div>
+
         {!editingOrigin ? (
-          <div style={{ fontSize: 13.5, fontWeight: 700, marginTop: 3 }}>{origin.label}</div>
+          <div style={{ marginTop: 4 }}>
+            <div style={{ fontSize: 13.5, fontWeight: 700 }}>{origin.label}</div>
+            {typeof origin.accuracyMeters === "number" && origin.accuracyMeters > 0 && (
+              <div style={{ fontSize: 11.5, color: "#64748b", marginTop: 2 }}>
+                Precisión GPS: ±{Math.round(origin.accuracyMeters)} m
+              </div>
+            )}
+          </div>
         ) : (
-          <div style={{ marginTop: 7 }}>
+          <div style={{ marginTop: 8, display: "grid", gap: 7 }}>
             <div style={{ display: "flex", gap: 6 }}>
               <input
                 className="textInput"
-                style={{ padding: "9px 11px", fontSize: 13.5 }}
-                value={origQuery}
-                onChange={(e) => { const v = e.target.value; setOrigQuery(v); triggerOrigSearch(v, origCol, origNum); }}
-                onKeyDown={(e) => e.key === "Enter" && triggerOrigSearch(origQuery, origCol, origNum, true)}
-                placeholder="Calle y número (ej. 141 Poniente 302)…"
+                value={originQuery}
+                onChange={(e) => setOriginQuery(e.target.value)}
+                onKeyDown={(e) => e.key === "Enter" && void handleSearchOrigin()}
+                placeholder="Calle y número o lugar en Puebla/Tlaxcala…"
               />
-              <button type="button" className="ghostBtn" style={{ background: "#0f172a", color: "#fff", borderColor: "#0f172a" }} onClick={() => triggerOrigSearch(origQuery, origCol, origNum, true)}>Buscar</button>
+              <button
+                type="button"
+                className="ghostBtn"
+                disabled={searchingOrigin}
+                onClick={() => void handleSearchOrigin()}
+              >
+                {searchingOrigin ? "…" : "Buscar"}
+              </button>
             </div>
-            <div className="addrHelperRow">
-              <input
-                className="miniInput"
-                value={origCol}
-                onChange={(e) => { const c = e.target.value; setOrigCol(c); triggerOrigSearch(origQuery, c, origNum); }}
-                placeholder="Colonia o barrio (opcional)"
-              />
-              <input
-                className="miniInput"
-                value={origNum}
-                onChange={(e) => { const n = e.target.value; setOrigNum(n); if (origQuery.trim().length >= 2) triggerOrigSearch(origQuery, origCol, n); }}
-                placeholder="Núm. / ref. (ej. #14)"
-              />
-            </div>
-            {origLoading && <div style={{ fontSize: 11.5, color: "#059669", fontWeight: 700, marginTop: 5 }}>🔎 Buscando calles y colonias…</div>}
-            {origHits.length > 0 && (
+            {originResults.length > 0 && (
               <div className="suggestList">
-                {origHits.map((h, i) =>
-                  renderHitRow(h, "📍", () => {
-                    const lbl = attachNumRef(h.fullLabel || h.name, origNum);
-                    onSetOrigin({ lat: h.lat, lng: h.lng, label: lbl });
-                    setOrigHits([]);
-                    setEditingOrigin(false);
-                  }, i)
-                )}
+                {originResults.map((p) => (
+                  <button
+                    key={p.placeId}
+                    type="button"
+                    className="suggestItem"
+                    onClick={() => {
+                      onSetOrigin({
+                        lat: p.location.latitude,
+                        lng: p.location.longitude,
+                        label: `${p.name} — ${p.address}`,
+                        accuracyMeters: null
+                      });
+                      setOriginResults([]);
+                      setEditingOrigin(false);
+                    }}
+                  >
+                    <div>
+                      <b>{p.name}</b>
+                      <small>{p.address}</small>
+                    </div>
+                  </button>
+                ))}
               </div>
             )}
           </div>
@@ -213,81 +830,201 @@ export function PassengerView({ user, origin, onSetOrigin, onLocateGps, dest, on
       </div>
 
       <div>
-        <label className="fieldLabel">¿A dónde vamos?</label>
+        <label className="fieldLabel" htmlFor="ruta-dest-input">
+          Destino
+        </label>
         <div className="destBox">
-          <span>🔍</span>
           <input
+            id="ruta-dest-input"
             className="destInput"
-            value={dest && !destQuery ? dest.label : destQuery}
-            onChange={(e) => { const v = e.target.value; setDestQuery(v); triggerDestSearch(v, destCol, destNum); }}
-            onKeyDown={(e) => e.key === "Enter" && triggerDestSearch(destQuery, destCol, destNum, true)}
-            placeholder="Calle y número, colonia o lugar…"
+            value={destination && !destQuery ? destination.label : destQuery}
+            onChange={(e) => setDestQuery(e.target.value)}
+            onKeyDown={(e) => e.key === "Enter" && void handleSearchDest()}
+            placeholder="Establecimiento, calle y número o municipio…"
           />
-          {(destQuery || dest || destCol || destNum) && (
-            <button type="button" className="ghostBtn" style={{ padding: "4px 8px" }} onClick={() => { setDestQuery(""); setDestCol(""); setDestNum(""); setDestBaseLabel(""); onSetDest(null); setDestHits([]); }}>✕</button>
+          {(destQuery || destination) && (
+            <button
+              type="button"
+              className="ghostBtn"
+              style={{ padding: "4px 8px" }}
+              onClick={() => {
+                setDestQuery("");
+                setDestResults([]);
+                onSetDestination(null);
+              }}
+            >
+              ✕
+            </button>
           )}
-          <button type="button" className="ghostBtn" style={{ background: "#0f172a", color: "#fff", borderColor: "#0f172a" }} onClick={() => triggerDestSearch(destQuery, destCol, destNum, true)}>Buscar</button>
+          <button
+            type="button"
+            className="ghostBtn"
+            style={{ background: "#0f172a", color: "#ffffff", borderColor: "#0f172a" }}
+            disabled={searchingDest}
+            onClick={() => void handleSearchDest()}
+          >
+            {searchingDest ? "…" : "Buscar"}
+          </button>
         </div>
-        <div className="addrHelperRow">
-          <input
-            className="miniInput"
-            value={destCol}
-            onChange={(e) => { const c = e.target.value; setDestCol(c); triggerDestSearch(destQuery, c, destNum); }}
-            onKeyDown={(e) => e.key === "Enter" && triggerDestSearch(destQuery, destCol, destNum, true)}
-            placeholder="Colonia o barrio (ej. Castillotla)"
-          />
-          <input
-            className="miniInput"
-            value={destNum}
-            onChange={(e) => {
-              const n = e.target.value;
-              setDestNum(n);
-              if (dest) {
-                const base = destBaseLabel || dest.label;
-                onSetDest({ ...dest, label: attachNumRef(base, n) });
-              } else if (destQuery.trim().length >= 2) {
-                triggerDestSearch(destQuery, destCol, n);
-              }
-            }}
-            placeholder="Núm. ext/int o referencia"
-          />
-        </div>
-        {loading && <div style={{ fontSize: 11.5, color: "#059669", fontWeight: 700, marginTop: 5 }}>🔎 Buscando calles, números y colonias…</div>}
-        {destHits.length > 0 && (
+
+        {destResults.length > 0 && (
           <div className="suggestList">
-            {destHits.map((h, i) =>
-              renderHitRow(h, "🏁", () => {
-                const base = h.fullLabel || h.name;
-                const finalLbl = attachNumRef(base, destNum);
-                setDestBaseLabel(base);
-                onSetDest({ lat: h.lat, lng: h.lng, label: finalLbl });
-                setDestQuery(finalLbl);
-                if (h.colonia && !destCol) setDestCol(h.colonia);
-                setDestHits([]);
-              }, i)
-            )}
+            {destResults.map((p) => (
+              <button
+                key={p.placeId}
+                type="button"
+                className="suggestItem"
+                onClick={() => {
+                  const lbl = `${p.name} — ${p.address}`;
+                  onSetDestination({
+                    lat: p.location.latitude,
+                    lng: p.location.longitude,
+                    label: lbl
+                  });
+                  setDestQuery(lbl);
+                  setDestResults([]);
+                }}
+              >
+                <div>
+                  <b>{p.name}</b>
+                  <small>{p.address}</small>
+                </div>
+              </button>
+            ))}
           </div>
         )}
       </div>
 
-      {dest && quote && (
-        <div style={{ background: "#f8fafc", border: "1.5px solid #cbd5e1", borderRadius: 16, padding: 12, display: "grid", gap: 10 }}>
-          <div style={{ fontSize: 12, color: "#334155", background: "#ecfdf5", border: "1px solid #a7f3d0", borderRadius: 10, padding: "6px 9px", fontWeight: 700 }}>
-            🏁 Destino: <b>{attachNumRef(destBaseLabel || dest.label, destNum)}</b>
-          </div>
-          <div className="personBanner" style={{ padding: "8px 10px" }}>
-            <Avatar userId={user.id} src={user.selfieUrl} thumb={user.selfieThumb} name={user.name} size={44} onZoom={onZoom} />
-            <div style={{ flex: 1, minWidth: 0 }}>
-              <b style={{ fontSize: 13.5, display: "block" }}>Pasajero: {user.name}</b>
-              <span style={{ fontSize: 11.5, color: "#64748b" }}>{quote.km} km · ~{quote.min} min · {describeRutaTariff(quote.km)}</span>
+      <div>
+        <label className="fieldLabel">Pasajeros en el vehículo (máximo 5)</label>
+        <div style={{ display: "grid", gridTemplateColumns: "repeat(5, 1fr)", gap: 6 }}>
+          {[1, 2, 3, 4, 5].map((count) => (
+            <button
+              key={count}
+              type="button"
+              className="ghostBtn"
+              style={{
+                background: passengerCount === count ? "#0f172a" : "#f8fafc",
+                color: passengerCount === count ? "#ffffff" : "#0f172a",
+                borderColor: passengerCount === count ? "#0f172a" : "#cbd5e1"
+              }}
+              onClick={() => setPassengerCount(count)}
+            >
+              {count}
+            </button>
+          ))}
+        </div>
+      </div>
+
+      {quoting && (
+        <div style={{ fontSize: 12.5, fontWeight: 700, color: "#059669" }}>
+          Calculando distancia real por carretera con Google Routes ($15.00 MXN/km)…
+        </div>
+      )}
+
+      {quotes.length > 0 && selectedQuote && (
+        <div
+          style={{
+            background: "#f8fafc",
+            border: "1.5px solid #cbd5e1",
+            borderRadius: 16,
+            padding: 12,
+            display: "grid",
+            gap: 10
+          }}
+        >
+          {quotes.length > 1 && (
+            <div style={{ display: "grid", gap: 6 }}>
+              <span className="fieldLabel" style={{ marginBottom: 0 }}>
+                Rutas disponibles ({quotes.length})
+              </span>
+              {quotes.map((q, idx) => (
+                <button
+                  key={q.quoteId}
+                  type="button"
+                  className="ghostBtn"
+                  style={{
+                    display: "flex",
+                    justifyContent: "space-between",
+                    background: q.quoteId === selectedQuote.quoteId ? "#ecfdf5" : "#ffffff",
+                    borderColor: q.quoteId === selectedQuote.quoteId ? "#10b981" : "#cbd5e1"
+                  }}
+                  onClick={() => {
+                    setSelectedQuoteId(q.quoteId);
+                    onActivePolylineChange(q.encodedPolyline);
+                  }}
+                >
+                  <span>
+                    Ruta {idx + 1}: {(q.distanceMeters / 1000).toFixed(2)} km ·{" "}
+                    {formatDurationLabel(q.duration)}
+                  </span>
+                  <b>${q.priceMxn.toFixed(2)} MXN</b>
+                </button>
+              ))}
             </div>
-            <strong style={{ fontSize: 19, color: "#0f172a" }}>${quote.mxn} MXN</strong>
+          )}
+
+          {svgPreview && (
+            <svg
+              viewBox="0 0 360 110"
+              style={{
+                width: "100%",
+                height: 82,
+                background: "#ffffff",
+                borderRadius: 12,
+                border: "1px solid #e2e8f0"
+              }}
+              aria-label="Trazo vectorial de la ruta cotizada"
+            >
+              <path
+                d={svgPreview.path}
+                fill="none"
+                stroke="#0f172a"
+                strokeWidth="5"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+              />
+              <path
+                d={svgPreview.path}
+                fill="none"
+                stroke="#10b981"
+                strokeWidth="2.5"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+              />
+              <circle cx={svgPreview.start.x} cy={svgPreview.start.y} r="5" fill="#10b981" />
+              <circle cx={svgPreview.end.x} cy={svgPreview.end.y} r="5" fill="#0f172a" />
+            </svg>
+          )}
+
+          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+            <div style={{ fontSize: 12.5, color: "#334155" }}>
+              <div>
+                <b>{(selectedQuote.distanceMeters / 1000).toFixed(3)} km</b> ({selectedQuote.distanceMeters} m reales)
+              </div>
+              <div>
+                {formatDurationLabel(selectedQuote.duration)} · Tarifa única $15.00 MXN/km
+              </div>
+            </div>
+            <strong style={{ fontSize: 20, color: "#0f172a" }}>
+              ${selectedQuote.priceMxn.toFixed(2)} MXN
+            </strong>
           </div>
-          <button type="button" className="btnPrimary" disabled={sendingRide} onClick={() => void requestTaxi()}>
-            {sendingRide ? "Enviando solicitud…" : `Solicitar taxi · $${quote.mxn} MXN`}
+
+          <button
+            type="button"
+            className="btnPrimary"
+            disabled={requestingRide || !originReady}
+            onClick={() => void handleRequestRide()}
+          >
+            {requestingRide
+              ? "Publicando solicitud…"
+              : `Solicitar unidad · $${selectedQuote.priceMxn.toFixed(2)} MXN`}
           </button>
         </div>
       )}
+
+      {errMsg && <div className="statusBanner error">{errMsg}</div>}
     </div>
   );
 }

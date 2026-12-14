@@ -19,7 +19,7 @@ jobs:
         with:
           node-version: 22
       - name: Install API dependencies
-        run: npm install --no-audit --no-fund
+        run: npm ci --no-audit --no-fund
       - name: Build API
         run: npm run build
       - name: Run domain, version alignment & Android security unit tests
@@ -37,7 +37,7 @@ jobs:
         with:
           node-version: 22
       - name: Install web dependencies
-        run: npm install --no-audit --no-fund
+        run: npm ci --no-audit --no-fund
       - name: Build web production bundle
         env:
           VITE_RUTA_API_URL: ${{ secrets.RUTA_API_BASE }}
@@ -81,7 +81,7 @@ jobs:
           done
       - name: Install & build API for E2E HTTP suite
         run: |
-          npm install --no-audit --no-fund
+          npm ci --no-audit --no-fund
           npm run build
       - name: Run live API + PostgreSQL 16 E2E suite
         env:
@@ -110,7 +110,7 @@ jobs:
         run: |
           set -euo pipefail
           cd web
-          npm install --no-audit --no-fund
+          npm ci --no-audit --no-fund
           npx tsc -b
           npx vite build --base=./
           cd ..
@@ -186,7 +186,7 @@ jobs:
         run: |
           set -euo pipefail
           cd web
-          npm install --no-audit --no-fund
+          npm ci --no-audit --no-fund
           npx tsc -b
           npx vite build --base=./
           cd ..

@@ -1,9 +1,10 @@
 import { Router } from "express";
 import { z } from "zod";
 import { pool } from "../db.js";
-import { issueAccessToken } from "../auth.js";
+import { authenticate, issueAccessToken } from "../auth.js";
 import { normalizeMexicanPhone } from "../domain.js";
 import { asyncHandler } from "../http.js";
+import { logger } from "../logger.js";
 import {
   twilioVerify,
   checkOtpSendAllowed,
@@ -27,6 +28,45 @@ const verifySchema = z.object({
   code: z.string().trim().regex(/^\d{4,10}$/, "Código inválido")
 });
 
+authOtp.get(
+  "/me",
+  authenticate,
+  asyncHandler(async (req, res) => {
+    const result = await pool.query(
+      `SELECT u.id, u.full_name, a.phone_e164, a.role,
+         da.id AS driver_application_id,
+         da.status AS driver_status,
+         da.rejection_reason AS driver_rejection_reason
+       FROM users u
+       JOIN auth_phone_identities a ON a.user_id = u.id
+       LEFT JOIN driver_applications da ON da.user_id = u.id
+       WHERE u.id = $1 AND a.is_active = TRUE
+       LIMIT 1`,
+      [req.auth!.userId]
+    );
+    if (!result.rowCount) {
+      return res.status(401).json({ error: "Sesión no válida" });
+    }
+    const row = result.rows[0];
+    res.setHeader("Cache-Control", "no-store");
+    return res.json({
+      user: {
+        id: row.id,
+        fullName: row.full_name || "Usuario RUTA",
+        phone: row.phone_e164,
+        role: row.role,
+        driverApplication: row.driver_application_id
+          ? {
+              id: row.driver_application_id,
+              status: row.driver_status,
+              rejectionReason: row.driver_rejection_reason ?? null
+            }
+          : null
+      }
+    });
+  })
+);
+
 authOtp.post(
   "/otp/start",
   asyncHandler(async (req, res) => {
@@ -41,7 +81,7 @@ authOtp.post(
       );
       if (!account.rowCount) {
         return res.status(404).json({
-          error: "No encontramos una cuenta activa con ese número. Solicita tu registro a RUTA."
+          error: "No encontramos una cuenta activa con ese número. Regístrate primero en RUTA."
         });
       }
 
@@ -57,9 +97,10 @@ authOtp.post(
       await twilioVerify("Verifications", { To: parsed.data.phone, Channel: "sms" });
       return res.json({
         success: true,
-        message: "Si el número está habilitado, recibirás un código por SMS."
+        message: "Te enviamos un código de verificación por SMS."
       });
-    } catch {
+    } catch (err) {
+      logger.error("otp_start_failed", { err, path: "/api/auth/otp/start" });
       return res.status(502).json({ error: "No fue posible enviar el código. Intenta más tarde." });
     }
   })
@@ -82,8 +123,11 @@ authOtp.post(
       }
 
       const account = await pool.query(
-        `SELECT user_id, role FROM auth_phone_identities
-         WHERE phone_e164=$1 AND is_active=TRUE LIMIT 1`,
+        `SELECT a.user_id, a.role, a.phone_e164, u.full_name
+         FROM auth_phone_identities a
+         JOIN users u ON u.id = a.user_id
+         WHERE a.phone_e164=$1 AND a.is_active=TRUE
+         LIMIT 1`,
         [parsed.data.phone]
       );
       if (!account.rowCount) {
@@ -102,13 +146,25 @@ authOtp.post(
 
       await recordOtpVerifyEvent(parsed.data.phone, ip, true);
 
-      const { user_id, role } = account.rows[0];
+      const { user_id, role, phone_e164, full_name } = account.rows[0];
       if (!["passenger", "driver", "admin"].includes(role)) {
         return res.status(403).json({ error: "Rol de cuenta no válido" });
       }
       const accessToken = await issueAccessToken(user_id, role);
-      return res.json({ accessToken, tokenType: "Bearer", expiresIn: 7200, role });
-    } catch {
+      return res.json({
+        accessToken,
+        tokenType: "Bearer",
+        expiresIn: 7200,
+        role,
+        user: {
+          id: user_id,
+          fullName: full_name || "Usuario RUTA",
+          phone: phone_e164,
+          role
+        }
+      });
+    } catch (err) {
+      logger.error("otp_verify_failed", { err, path: "/api/auth/otp/verify" });
       return res
         .status(502)
         .json({ error: "No fue posible verificar el código. Intenta nuevamente." });

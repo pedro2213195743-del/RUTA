@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import express from "express";
 import helmet from "helmet";
 import cors from "cors";
@@ -6,6 +7,7 @@ import { pool } from "./db.js";
 import { APP_VERSION } from "./domain.js";
 import { authenticate, requireAdmin, requireDriver } from "./auth.js";
 import { asyncHandler } from "./http.js";
+import { logger, recordDatabaseFailure, recordHttpOutcome } from "./logger.js";
 import { adminDrivers, driverDocuments } from "./routes/adminDrivers.js";
 import { authOtp } from "./routes/authOtp.js";
 import { publicSignup } from "./routes/publicSignup.js";
@@ -21,10 +23,32 @@ class CorsOriginError extends Error {
   }
 }
 
+declare global {
+  namespace Express {
+    interface Request {
+      requestId?: string;
+    }
+  }
+}
+
 export function createApp() {
   const app = express();
   app.set("trust proxy", 1);
   app.use(helmet());
+
+  app.use((req, res, next) => {
+    const incoming = req.headers["x-request-id"];
+    const reqId =
+      typeof incoming === "string" && /^[A-Za-z0-9._-]{8,64}$/.test(incoming)
+        ? incoming
+        : randomUUID();
+    req.requestId = reqId;
+    res.setHeader("X-Request-Id", reqId);
+    res.on("finish", () => {
+      recordHttpOutcome(res.statusCode);
+    });
+    next();
+  });
 
   const allowedOrigins = env.CORS_ORIGINS.split(",")
     .map((v) => v.trim())
@@ -53,12 +77,19 @@ export function createApp() {
   app.get("/api/health", (_req, res) => res.json(healthPayload()));
   app.get(
     "/api/health/ready",
-    asyncHandler(async (_req, res) => {
+    asyncHandler(async (req, res) => {
       try {
         await pool.query("SELECT 1");
         res.setHeader("Cache-Control", "no-store");
         return res.json({ ...healthPayload(), database: "connected" });
-      } catch {
+      } catch (err) {
+        recordDatabaseFailure();
+        logger.error("health_readiness_db_unavailable", {
+          err,
+          requestId: req.requestId,
+          path: req.path,
+          statusCode: 503
+        });
         res.setHeader("Cache-Control", "no-store");
         return res.status(503).json({ status: "degraded", error: "Base de datos no disponible" });
       }
@@ -77,7 +108,7 @@ export function createApp() {
     res.status(404).json({ error: "Ruta de API no encontrada" });
   });
 
-  app.use((err: any, _req: express.Request, res: express.Response, _next: express.NextFunction) => {
+  app.use((err: any, req: express.Request, res: express.Response, _next: express.NextFunction) => {
     if (err instanceof CorsOriginError || err?.name === "CorsOriginError") {
       return res.status(403).json({ error: "Origen no permitido por la política CORS" });
     }
@@ -93,8 +124,14 @@ export function createApp() {
     if (err?.code === "22P02") {
       return res.status(400).json({ error: "Formato de identificador inválido" });
     }
-    console.error("RUTA unhandled operational error", err);
-    return res.status(500).json({ error: "Error interno" });
+    logger.error("unhandled_operational_error", {
+      err,
+      requestId: req.requestId,
+      method: req.method,
+      path: req.originalUrl,
+      statusCode: 500
+    });
+    return res.status(500).json({ error: "Error interno", requestId: req.requestId });
   });
 
   return app;

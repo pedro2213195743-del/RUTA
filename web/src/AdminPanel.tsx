@@ -1,194 +1,798 @@
-import { useState } from "react";
-import { Avatar } from "./CameraBox";
-import { loadLocalDocs } from "./proTypes";
-import type { ApprovalStatus, DriverRecord, UserProfile } from "./proTypes";
+import { useEffect, useState } from "react";
+import { api } from "./api";
+import type { Application, ApplicationDetail } from "./api";
+import { sanitizeCsvCell } from "./utils";
 
-function DocPreviewBox({ src, fallback, label, onZoom }: { src?: string; fallback?: string; label: string; onZoom: (s: string, t: string) => void }) {
-  const [err, setErr] = useState(false);
-  const active = (!err && src) ? src : (fallback || "");
-  if (!active) {
-    return (
-      <div className="adminDocCard" style={{ cursor: "default", opacity: 0.7 }}>
-        <div style={{ height: 68, display: "flex", alignItems: "center", justifyContent: "center", background: "#f1f5f9", borderRadius: 7, fontSize: 11, color: "#64748b", fontWeight: 700, padding: 4 }}>Sin imagen</div>
-        <span>{label}</span>
-      </div>
-    );
-  }
-  return (
-    <div className="adminDocCard" onClick={() => onZoom(active, label)}>
-      <img src={active} alt={label} onError={() => setErr(true)} />
-      <span>🔍 {label}</span>
-    </div>
-  );
+type AdminTab = "summary" | "applications" | "monitor" | "roster" | "reports";
+
+interface Props {
+  onOpenSecurePreview: (src: string, title: string, expiresNote?: string) => void;
+  onToast: (icon: string, title: string, body: string) => void;
 }
 
-export function PendingDriverCard({ user, onResend, onEditDocs, onZoom }: { user: UserProfile; onResend: () => void; onEditDocs: () => void; onZoom: (s: string, t: string) => void }) {
-  const rejected = user.approvalStatus === "rejected";
-  const local = loadLocalDocs(user.id);
-  return (
-    <div className="card" style={{ textAlign: "center", display: "grid", gap: 12 }}>
-      <div style={{ display: "flex", flexDirection: "column", alignItems: "center", gap: 8 }}>
-        <Avatar userId={user.id} src={user.selfieUrl} thumb={user.selfieThumb} name={user.name} size={66} onZoom={onZoom} />
-        <span style={{ fontSize: 11.5, fontWeight: 800, padding: "4px 10px", borderRadius: 999, background: rejected ? "#fee2e2" : "#fef3c7", color: rejected ? "#b91c1c" : "#92400e" }}>
-          {rejected ? "🚫 Cuenta no autorizada" : "⏳ Validación documental en proceso"}
-        </span>
-      </div>
-      <div>
-        <h3 style={{ fontSize: 17, fontWeight: 900 }}>{user.name}</h3>
-        <p style={{ fontSize: 12.5, color: "#475569", marginTop: 4, lineHeight: 1.45 }}>
-          {rejected
-            ? "El administrador rechazó o suspendió tu registro. Puedes actualizar tu selfie e identificación oficial para nueva revisión."
-            : "Tus fotografías (selfie e identificación por ambos lados) fueron enviadas al Administrador para autorizar tu acceso."}
-        </p>
-      </div>
-      <div style={{ background: "#f8fafc", border: "1px solid #e2e8f0", borderRadius: 14, padding: 10, textAlign: "left", fontSize: 12.5 }}>
-        <div><b>Unidad:</b> {user.vehicle} · Placas <b>{user.plates}</b> · Tel. {user.phone}</div>
-        <div className="adminDocStrip" style={{ marginBottom: 2 }}>
-          <DocPreviewBox src={local.selfie || user.selfieUrl} fallback={user.selfieThumb} label="Selfie" onZoom={onZoom} />
-          <DocPreviewBox src={local.idFront || user.idFrontUrl} label="ID Frente" onZoom={onZoom} />
-          <DocPreviewBox src={local.idBack || user.idBackUrl} label="ID Reverso" onZoom={onZoom} />
-        </div>
-      </div>
-      <div className="navGrid">
-        <button type="button" className="ghostBtn" onClick={onEditDocs}>✏️ Actualizar fotos</button>
-        {!rejected ? (
-          <button type="button" className="btnDark" style={{ height: 38, fontSize: 12.5 }} onClick={onResend}>🔄 Reenviar aviso</button>
-        ) : (
-          <button type="button" className="btnPrimary" style={{ height: 38, fontSize: 12.5 }} onClick={onEditDocs}>Enviar de nuevo</button>
-        )}
-      </div>
-    </div>
-  );
+function todayIsoMx(): string {
+  const parts = new Intl.DateTimeFormat("en-US", {
+    timeZone: "America/Mexico_City",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit"
+  }).formatToParts(new Date());
+  const y = parts.find((p) => p.type === "year")?.value || "2026";
+  const m = parts.find((p) => p.type === "month")?.value || "01";
+  const d = parts.find((p) => p.type === "day")?.value || "01";
+  return `${y}-${m}-${d}`;
 }
 
-interface AdminProps {
-  adminProof: string;
-  drivers: Record<string, DriverRecord>;
-  activeRidesCount: number;
-  onDecide: (rec: DriverRecord, status: ApprovalStatus) => void;
-  onZoom: (src: string, title: string) => void;
-}
+export function AdminPanel({ onOpenSecurePreview, onToast }: Props) {
+  const [tab, setTab] = useState<AdminTab>("summary");
+  const [summary, setSummary] = useState<any | null>(null);
+  const [sysHealth, setSysHealth] = useState<any | null>(null);
 
-export function AdminPanel({ adminProof, drivers, activeRidesCount, onDecide, onZoom }: AdminProps) {
-  const [name, setName] = useState(""), [phone, setPhone] = useState("");
-  const [vehicle, setVehicle] = useState(""), [plates, setPlates] = useState("");
-  const [showAdd, setShowAdd] = useState(false);
-  const [expandedId, setExpandedId] = useState<string | null>(null);
+  const [applications, setApplications] = useState<Application[]>([]);
+  const [statusFilter, setStatusFilter] = useState<string>("");
+  const [selectedApp, setSelectedApp] = useState<ApplicationDetail | null>(null);
+  const [decisionReason, setDecisionReason] = useState("");
+  const [decisionMode, setDecisionMode] = useState<"correction" | "reject" | null>(null);
 
-  const all = Object.values(drivers).sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
-  const pending = all.filter((d) => d.status === "pending");
-  const approved = all.filter((d) => d.status === "approved");
-  const rejected = all.filter((d) => d.status === "rejected");
+  const [monitorData, setMonitorData] = useState<any | null>(null);
 
-  const manualApprove = () => {
-    const digits = phone.replace(/\D/g, "").slice(-10);
-    if (name.trim().length < 2 || digits.length < 10 || !vehicle.trim() || !plates.trim()) return;
-    const rec: DriverRecord = {
-      id: `drv_${digits}`, name: name.trim(), phone: digits,
-      vehicle: vehicle.trim(), plates: plates.trim().toUpperCase(),
-      navApp: "waze", status: "approved", proof: adminProof,
-      decidedAt: Date.now(), updatedAt: Date.now()
-    };
-    onDecide(rec, "approved");
-    setName(""); setPhone(""); setVehicle(""); setPlates(""); setShowAdd(false);
+  const [roster, setRoster] = useState<any[]>([]);
+  const [sanctionTarget, setSanctionTarget] = useState<string | null>(null);
+  const [sanctionType, setSanctionType] = useState<"warning" | "suspension">("warning");
+  const [sanctionReason, setSanctionReason] = useState("");
+  const [activeSanctions, setActiveSanctions] = useState<Record<string, any[]>>({});
+  const [liftNote, setLiftNote] = useState("");
+
+  const [incidents, setIncidents] = useState<any[]>([]);
+  const [reportFrom, setReportFrom] = useState(todayIsoMx);
+  const [reportTo, setReportTo] = useState(todayIsoMx);
+  const [reportGroup, setReportGroup] = useState<"day" | "week" | "month">("day");
+  const [reportData, setReportData] = useState<any | null>(null);
+
+  const [busy, setBusy] = useState(false);
+  const [errMsg, setErrMsg] = useState("");
+
+  const loadSummary = async () => {
+    setErrMsg("");
+    try {
+      const [sum, health] = await Promise.all([
+        api.adminDashboardSummary(),
+        api.adminSystemHealth().catch(() => null)
+      ]);
+      setSummary(sum);
+      setSysHealth(health);
+    } catch (err: any) {
+      setErrMsg(err?.message || "No se pudo cargar el resumen operativo.");
+    }
   };
 
-  const decide = (d: DriverRecord, st: ApprovalStatus) => {
-    onDecide({ ...d, status: st, isResubmit: false, proof: adminProof, decidedAt: Date.now(), updatedAt: Date.now() }, st);
+  const loadApplications = async (filter = statusFilter) => {
+    setErrMsg("");
+    try {
+      const res = await api.listApplications(filter || undefined);
+      setApplications(res.applications);
+    } catch (err: any) {
+      setErrMsg(err?.message || "No se pudieron listar las solicitudes.");
+    }
   };
 
-  const renderDocStrip = (d: DriverRecord) => {
-    const loc = loadLocalDocs(d.id);
-    return (
-      <div className="adminDocStrip">
-        <DocPreviewBox src={loc.selfie || d.selfieUrl} fallback={d.selfieThumb} label={`Selfie · ${d.name}`} onZoom={onZoom} />
-        <DocPreviewBox src={loc.idFront || d.idFrontUrl} label={`ID Frente · ${d.name}`} onZoom={onZoom} />
-        <DocPreviewBox src={loc.idBack || d.idBackUrl} label={`ID Reverso · ${d.name}`} onZoom={onZoom} />
-      </div>
-    );
+  const openApplicationDetail = async (id: string) => {
+    setBusy(true);
+    setErrMsg("");
+    try {
+      const detail = await api.getApplication(id);
+      setSelectedApp(detail);
+      setDecisionMode(null);
+      setDecisionReason("");
+    } catch (err: any) {
+      setErrMsg(err?.message || "No se pudo abrir el expediente.");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const loadMonitor = async () => {
+    setErrMsg("");
+    try {
+      setMonitorData(await api.adminRideMonitor());
+    } catch (err: any) {
+      setErrMsg(err?.message || "No se pudo consultar el monitor de viajes.");
+    }
+  };
+
+  const loadRoster = async () => {
+    setErrMsg("");
+    try {
+      const res = await api.adminDriverRoster();
+      setRoster(res.drivers);
+    } catch (err: any) {
+      setErrMsg(err?.message || "No se pudo cargar el padrón de conductores.");
+    }
+  };
+
+  const loadReportsAndIncidents = async () => {
+    setErrMsg("");
+    try {
+      const [inc, rep] = await Promise.all([
+        api.adminSecurityIncidents(),
+        api.adminReports(reportFrom, reportTo, reportGroup)
+      ]);
+      setIncidents(inc.incidents || []);
+      setReportData(rep);
+    } catch (err: any) {
+      setErrMsg(err?.message || "No se pudieron cargar reportes o incidentes.");
+    }
+  };
+
+  useEffect(() => {
+    if (tab === "summary") void loadSummary();
+    else if (tab === "applications") void loadApplications();
+    else if (tab === "monitor") void loadMonitor();
+    else if (tab === "roster") void loadRoster();
+    else if (tab === "reports") void loadReportsAndIncidents();
+  }, [tab]);
+
+  const handleViewPrivateIne = async (docId: string, label: string) => {
+    setBusy(true);
+    setErrMsg("");
+    try {
+      const signed = await api.documentUrl(docId);
+      onOpenSecurePreview(
+        signed.url,
+        label,
+        `Enlace privado S3 válido por ${signed.expiresInSeconds} segundos`
+      );
+    } catch (err: any) {
+      setErrMsg(err?.message || "No se pudo generar el enlace firmado del documento.");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleVerifyDoc = async (
+    docId: string,
+    decision: "approved" | "correction_required"
+  ) => {
+    if (!selectedApp) return;
+    setBusy(true);
+    setErrMsg("");
+    try {
+      await api.verifyDocument(docId, decision);
+      await openApplicationDetail(selectedApp.id);
+      await loadApplications();
+      onToast("🪪", "Documento revisado", `Estado actualizado a ${decision}.`);
+    } catch (err: any) {
+      setErrMsg(err?.message || "No se pudo registrar la revisión documental.");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleApproveDriver = async () => {
+    if (!selectedApp) return;
+    setBusy(true);
+    setErrMsg("");
+    try {
+      await api.approve(selectedApp.id);
+      onToast("✅", "Conductor autorizado", "Cupo validado atómicamente en PostgreSQL.");
+      await openApplicationDetail(selectedApp.id);
+      await loadApplications();
+      await loadSummary();
+    } catch (err: any) {
+      setErrMsg(err?.message || "No fue posible autorizar la solicitud.");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleCorrectionOrReject = async () => {
+    if (!selectedApp || !decisionMode || !decisionReason.trim()) {
+      setErrMsg("Escribe el motivo obligatorio para el conductor.");
+      return;
+    }
+    setBusy(true);
+    setErrMsg("");
+    try {
+      if (decisionMode === "correction") {
+        await api.correction(selectedApp.id, decisionReason.trim());
+        onToast("✏️", "Corrección solicitada", "El conductor deberá recargar su documento.");
+      } else {
+        await api.reject(selectedApp.id, decisionReason.trim());
+        onToast("🚫", "Solicitud rechazada", "Se registró en la bitácora administrativa.");
+      }
+      setDecisionMode(null);
+      setDecisionReason("");
+      await openApplicationDetail(selectedApp.id);
+      await loadApplications();
+    } catch (err: any) {
+      setErrMsg(err?.message || "No se pudo guardar la resolución.");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleAddSanction = async (appId: string) => {
+    if (sanctionReason.trim().length < 5) {
+      setErrMsg("Indica el motivo de la medida administrativa (mínimo 5 caracteres).");
+      return;
+    }
+    setBusy(true);
+    setErrMsg("");
+    try {
+      await api.addDriverSanction(appId, sanctionType, sanctionReason.trim());
+      setSanctionReason("");
+      setSanctionTarget(null);
+      const list = await api.listDriverSanctions(appId);
+      setActiveSanctions((prev) => ({ ...prev, [appId]: list.sanctions }));
+      await loadRoster();
+      onToast("🛡️", "Medida aplicada", `Se registró ${sanctionType} en PostgreSQL.`);
+    } catch (err: any) {
+      setErrMsg(err?.message || "No se pudo aplicar la sanción.");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleLiftSanction = async (appId: string, sanctionId: string) => {
+    if (liftNote.trim().length < 4) {
+      setErrMsg("Escribe una nota de levantamiento.");
+      return;
+    }
+    setBusy(true);
+    setErrMsg("");
+    try {
+      await api.liftDriverSanction(appId, sanctionId, liftNote.trim());
+      setLiftNote("");
+      const list = await api.listDriverSanctions(appId);
+      setActiveSanctions((prev) => ({ ...prev, [appId]: list.sanctions }));
+      await loadRoster();
+      onToast("✅", "Medida levantada", "Estado del conductor actualizado.");
+    } catch (err: any) {
+      setErrMsg(err?.message || "No se pudo levantar la sanción.");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const exportCsv = () => {
+    if (!reportData?.timeline) return;
+    const rows = [
+      ["Periodo", "Solicitados", "Completados", "Cancelados", "Tarifa_Bruta_MXN"]
+        .map(sanitizeCsvCell)
+        .join(","),
+      ...reportData.timeline.map((row: any) =>
+        [
+          row.period,
+          row.requested,
+          row.completed,
+          row.cancelled,
+          row.gross_driver_fare_mxn
+        ]
+          .map(sanitizeCsvCell)
+          .join(",")
+      )
+    ];
+    const blob = new Blob(["\uFEFF" + rows.join("\n")], {
+      type: "text/csv;charset=utf-8;"
+    });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `ruta-reporte-${reportFrom}-${reportTo}.csv`;
+    a.click();
+    URL.revokeObjectURL(url);
   };
 
   return (
     <div style={{ display: "grid", gap: 12 }}>
-      <div className="card">
-        <div className="driverHero" style={{ marginBottom: 12 }}>
-          <div>
-            <div style={{ fontSize: 11, fontWeight: 800, color: "#94a3b8", textTransform: "uppercase" }}>Panel Maestro de Validación</div>
-            <div style={{ fontSize: 18.5, fontWeight: 900, marginTop: 2 }}>Conductores e Identificaciones</div>
-          </div>
-          <button type="button" className="ghostBtn" style={{ background: "#10b981", color: "#fff", border: "none" }} onClick={() => setShowAdd((v) => !v)}>
-            {showAdd ? "Cerrar" : "+ Dar de alta"}
-          </button>
+      <div className="card" style={{ padding: 10 }}>
+        <div
+          style={{
+            display: "grid",
+            gridTemplateColumns: "repeat(5, 1fr)",
+            gap: 5
+          }}
+        >
+          {(
+            [
+              ["summary", "Resumen"],
+              ["applications", "INE"],
+              ["monitor", "GPS"],
+              ["roster", "Padrón"],
+              ["reports", "Reportes"]
+            ] as const
+          ).map(([key, label]) => (
+            <button
+              key={key}
+              type="button"
+              className="ghostBtn"
+              style={{
+                padding: "8px 4px",
+                fontSize: 11.5,
+                background: tab === key ? "#0f172a" : "#f8fafc",
+                color: tab === key ? "#ffffff" : "#334155",
+                borderColor: tab === key ? "#0f172a" : "#e2e8f0"
+              }}
+              onClick={() => setTab(key)}
+            >
+              {label}
+            </button>
+          ))}
         </div>
-
-        <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr 1fr", gap: 8, textAlign: "center" }}>
-          <div style={{ background: "#fffbeb", border: "1px solid #fde68a", borderRadius: 12, padding: "9px 6px" }}><div style={{ fontSize: 19, fontWeight: 900, color: "#b45309" }}>{pending.length}</div><div style={{ fontSize: 11, fontWeight: 800, color: "#92400e" }}>Por validar</div></div>
-          <div style={{ background: "#ecfdf5", border: "1px solid #a7f3d0", borderRadius: 12, padding: "9px 6px" }}><div style={{ fontSize: 19, fontWeight: 900, color: "#047857" }}>{approved.length}</div><div style={{ fontSize: 11, fontWeight: 800, color: "#065f46" }}>Aprobados</div></div>
-          <div style={{ background: "#f8fafc", border: "1px solid #cbd5e1", borderRadius: 12, padding: "9px 6px" }}><div style={{ fontSize: 19, fontWeight: 900, color: "#0f172a" }}>{activeRidesCount}</div><div style={{ fontSize: 11, fontWeight: 800, color: "#475569" }}>Viajes hoy</div></div>
-        </div>
-
-        {showAdd && (
-          <div style={{ marginTop: 12, padding: 12, background: "#f8fafc", borderRadius: 14, border: "1px solid #cbd5e1", display: "grid", gap: 8 }}>
-            <span className="fieldLabel">Pre-autorizar conductor por número celular</span>
-            <input className="textInput" value={name} onChange={(e) => setName(e.target.value)} placeholder="Nombre completo del conductor" />
-            <input className="textInput" inputMode="tel" value={phone} onChange={(e) => setPhone(e.target.value)} placeholder="Celular 10 dígitos" />
-            <div style={{ display: "grid", gridTemplateColumns: "1.3fr 1fr", gap: 8 }}>
-              <input className="textInput" value={vehicle} onChange={(e) => setVehicle(e.target.value)} placeholder="Vehículo y color" />
-              <input className="textInput" value={plates} onChange={(e) => setPlates(e.target.value)} placeholder="Placas" />
-            </div>
-            <button type="button" className="btnPrimary" onClick={manualApprove}>✅ Guardar y Pre-Autorizar</button>
-          </div>
-        )}
       </div>
 
-      <div className="card">
-        <span className="fieldLabel">Solicitudes pendientes — revisa selfie e INE ambos lados ({pending.length})</span>
-        {pending.length === 0 ? (
-          <div style={{ fontSize: 13, color: "#64748b", padding: "10px 0" }}>No hay solicitudes pendientes por validar.</div>
-        ) : pending.map((d) => (
-          <div key={d.id} className="reqItem">
-            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8 }}>
-              <div style={{ display: "flex", alignItems: "center", gap: 9, minWidth: 0 }}>
-                <Avatar userId={d.id} src={d.selfieUrl} thumb={d.selfieThumb} name={d.name} size={46} onZoom={onZoom} />
-                <div style={{ minWidth: 0 }}>
-                  <b style={{ fontSize: 14, display: "block" }}>{d.name}</b>
-                  <span style={{ fontSize: 12, color: "#334155" }}>{d.vehicle} · Placas <b>{d.plates}</b></span>
+      {errMsg && <div className="statusBanner error">{errMsg}</div>}
+
+      {tab === "summary" && (
+        <div className="card" style={{ display: "grid", gap: 12 }}>
+          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+            <h3 style={{ fontSize: 17, fontWeight: 900 }}> Operación e Infraestructura</h3>
+            <button type="button" className="ghostBtn" onClick={() => void loadSummary()}>
+              Actualizar
+            </button>
+          </div>
+
+          {summary && (
+            <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8 }}>
+              <div className="reqItem" style={{ marginBottom: 0 }}>
+                <div style={{ fontSize: 11, fontWeight: 800, color: "#64748b" }}>
+                  CONDUCTORES AUTORIZADOS
+                </div>
+                <div style={{ fontSize: 21, fontWeight: 900, color: "#047857" }}>
+                  {summary.drivers.authorized} / {summary.capacity}
+                </div>
+                <div style={{ fontSize: 11.5, color: "#475569" }}>
+                  {summary.drivers.pending} en revisión · {summary.drivers.suspended} suspendidos
                 </div>
               </div>
-              <a className="ghostBtn" style={{ textDecoration: "none", padding: "5px 9px" }} href={`tel:${d.phone}`}>📞 {d.phone}</a>
+              <div className="reqItem" style={{ marginBottom: 0 }}>
+                <div style={{ fontSize: 11, fontWeight: 800, color: "#64748b" }}>VIAJES HOY</div>
+                <div style={{ fontSize: 21, fontWeight: 900, color: "#0f172a" }}>
+                  {summary.rides.completed_today} completados
+                </div>
+                <div style={{ fontSize: 11.5, color: "#475569" }}>
+                  {summary.rides.active} activos · {summary.openIncidents} incidentes abiertos
+                </div>
+              </div>
             </div>
-            {renderDocStrip(d)}
-            <div className="navGrid">
-              <button type="button" className="ghostBtn" style={{ color: "#dc2626", borderColor: "#fecaca", background: "#fef2f2" }} onClick={() => decide(d, "rejected")}>✕ Rechazar</button>
-              <button type="button" className="btnPrimary" style={{ height: 40, fontSize: 13.5 }} onClick={() => decide(d, "approved")}>✅ Validar y Aprobar</button>
-            </div>
-          </div>
-        ))}
-      </div>
+          )}
 
-      {(approved.length > 0 || rejected.length > 0) && (
-        <div className="card">
-          <span className="fieldLabel">Padrón de conductores ({approved.length} activos · {rejected.length} bloqueados)</span>
-          {[...approved, ...rejected].map((d) => (
-            <div key={d.id} style={{ padding: "10px 0", borderBottom: "1px solid #f1f5f9" }}>
-              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8 }}>
-                <div style={{ display: "flex", alignItems: "center", gap: 9, minWidth: 0 }}>
-                  <Avatar userId={d.id} src={d.selfieUrl} thumb={d.selfieThumb} name={d.name} size={40} onZoom={onZoom} />
-                  <div style={{ minWidth: 0 }}>
-                    <b style={{ fontSize: 13.5 }}>{d.status === "approved" ? "✅" : "🚫"} {d.name}</b>
-                    <div style={{ fontSize: 12, color: "#64748b" }}>{d.vehicle} ({d.plates}) · Tel. {d.phone}</div>
+          {sysHealth && (
+            <div
+              style={{
+                background: "#f8fafc",
+                border: "1px solid #cbd5e1",
+                borderRadius: 14,
+                padding: 12,
+                fontSize: 12.5,
+                display: "grid",
+                gap: 6
+              }}
+            >
+              <span className="fieldLabel" style={{ marginBottom: 0 }}>
+                Monitoreo de Servicios (v{sysHealth.version})
+              </span>
+              <div>
+                <b>PostgreSQL:</b> {sysHealth.database} · <b>Bucket S3 privado:</b>{" "}
+                {sysHealth.storage.bucket} (TTL URL {sysHealth.storage.signedUrlTtlSeconds}s)
+              </div>
+              <div>
+                <b>Google Maps/Routes:</b>{" "}
+                {sysHealth.integrations.googleMapsConfigured ? "Configurado" : "Pendiente"} ·{" "}
+                <b>Twilio SMS:</b>{" "}
+                {sysHealth.integrations.twilioVerifyConfigured ? "Configurado" : "Pendiente"} ·{" "}
+                <b>Firebase FCM:</b>{" "}
+                {sysHealth.integrations.firebasePushConfigured ? "Configurado" : "Pendiente"}
+              </div>
+              <div>
+                <b>Peticiones HTTP:</b> {sysHealth.metrics.totalRequests} · <b>Errores 5xx:</b>{" "}
+                {sysHealth.metrics.http5xxCount} · <b>Errores BD:</b>{" "}
+                {sysHealth.metrics.dbErrorCount} · <b>RAM:</b> {sysHealth.metrics.memoryRssMb} MB
+              </div>
+            </div>
+          )}
+        </div>
+      )}
+
+      {tab === "applications" && (
+        <div className="card" style={{ display: "grid", gap: 11 }}>
+          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8 }}>
+            <span className="fieldLabel" style={{ marginBottom: 0 }}>
+              Expedientes e INE ({applications.length})
+            </span>
+            <select
+              className="miniInput"
+              style={{ width: "auto" }}
+              value={statusFilter}
+              onChange={(e) => {
+                setStatusFilter(e.target.value);
+                void loadApplications(e.target.value);
+              }}
+            >
+              <option value="">Todos</option>
+              <option value="pending">Pendientes</option>
+              <option value="under_review">En revisión</option>
+              <option value="correction_required">Corrección</option>
+              <option value="authorized">Autorizados</option>
+              <option value="rejected">Rechazados</option>
+            </select>
+          </div>
+
+          {selectedApp ? (
+            <div className="reqItem" style={{ marginBottom: 0, display: "grid", gap: 10 }}>
+              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+                <div>
+                  <b style={{ fontSize: 15 }}>{selectedApp.full_name || "Solicitante"}</b>
+                  <div style={{ fontSize: 12, color: "#475569" }}>
+                    Estado: <b>{selectedApp.status}</b>
                   </div>
                 </div>
-                <div style={{ display: "flex", gap: 5 }}>
-                  <button type="button" className="ghostBtn" style={{ padding: "6px 8px" }} onClick={() => setExpandedId(expandedId === d.id ? null : d.id)}>🪪 ID</button>
-                  {d.status === "approved"
-                    ? <button type="button" className="ghostBtn" style={{ color: "#dc2626" }} onClick={() => decide(d, "rejected")}>Suspender</button>
-                    : <button type="button" className="ghostBtn" style={{ color: "#059669" }} onClick={() => decide(d, "approved")}>Aprobar</button>}
-                </div>
+                <button
+                  type="button"
+                  className="ghostBtn"
+                  onClick={() => setSelectedApp(null)}
+                >
+                  Volver
+                </button>
               </div>
-              {expandedId === d.id && renderDocStrip(d)}
+
+              <div style={{ display: "grid", gap: 8 }}>
+                {selectedApp.documents.length === 0 ? (
+                  <div style={{ fontSize: 12.5, color: "#64748b" }}>
+                    El conductor aún no ha cargado fotografías de su INE.
+                  </div>
+                ) : (
+                  selectedApp.documents.map((doc) => (
+                    <div
+                      key={doc.id}
+                      style={{
+                        background: "#ffffff",
+                        border: "1px solid #cbd5e1",
+                        borderRadius: 12,
+                        padding: 10,
+                        display: "grid",
+                        gap: 7
+                      }}
+                    >
+                      <div style={{ display: "flex", justifyContent: "space-between", fontSize: 12.5 }}>
+                        <b>{doc.type === "ine_front" ? "INE · Frente" : "INE · Reverso"}</b>
+                        <span>Estado: {doc.verificationStatus}</span>
+                      </div>
+                      <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr 1fr", gap: 6 }}>
+                        <button
+                          type="button"
+                          className="ghostBtn"
+                          disabled={busy}
+                          onClick={() =>
+                            void handleViewPrivateIne(
+                              doc.id,
+                              `${selectedApp.full_name || "Conductor"} · ${doc.type}`
+                            )
+                          }
+                        >
+                          Ver (60s)
+                        </button>
+                        <button
+                          type="button"
+                          className="ghostBtn"
+                          style={{ color: "#047857", borderColor: "#a7f3d0" }}
+                          disabled={busy}
+                          onClick={() => void handleVerifyDoc(doc.id, "approved")}
+                        >
+                          Aprobar lado
+                        </button>
+                        <button
+                          type="button"
+                          className="ghostBtn"
+                          style={{ color: "#b45309", borderColor: "#fde68a" }}
+                          disabled={busy}
+                          onClick={() => void handleVerifyDoc(doc.id, "correction_required")}
+                        >
+                          Pedir foto
+                        </button>
+                      </div>
+                    </div>
+                  ))
+                )}
+              </div>
+
+              {!["authorized", "rejected", "suspended"].includes(selectedApp.status) && (
+                <div style={{ display: "grid", gap: 7 }}>
+                  <button
+                    type="button"
+                    className="btnPrimary"
+                    disabled={busy}
+                    onClick={() => void handleApproveDriver()}
+                  >
+                    Autorizar conductor (valida cupo máx. 30)
+                  </button>
+                  <div className="navGrid">
+                    <button
+                      type="button"
+                      className="ghostBtn"
+                      onClick={() => setDecisionMode("correction")}
+                    >
+                      Solicitar corrección
+                    </button>
+                    <button
+                      type="button"
+                      className="ghostBtn"
+                      style={{ color: "#b91c1c", borderColor: "#fecaca" }}
+                      onClick={() => setDecisionMode("reject")}
+                    >
+                      Rechazar solicitud
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              {decisionMode && (
+                <div style={{ display: "grid", gap: 7 }}>
+                  <input
+                    className="textInput"
+                    value={decisionReason}
+                    onChange={(e) => setDecisionReason(e.target.value)}
+                    placeholder={
+                      decisionMode === "correction"
+                        ? "Indica qué documento debe repetir…"
+                        : "Indica el motivo de rechazo…"
+                    }
+                  />
+                  <button
+                    type="button"
+                    className="btnDark"
+                    disabled={busy}
+                    onClick={() => void handleCorrectionOrReject()}
+                  >
+                    Confirmar resolución
+                  </button>
+                </div>
+              )}
             </div>
-          ))}
+          ) : applications.length === 0 ? (
+            <div style={{ fontSize: 13, color: "#64748b" }}>No hay solicitudes en este filtro.</div>
+          ) : (
+            applications.map((a) => (
+              <div
+                key={a.id}
+                className="reqItem"
+                style={{
+                  marginBottom: 0,
+                  display: "flex",
+                  justifyContent: "space-between",
+                  alignItems: "center"
+                }}
+              >
+                <div>
+                  <b style={{ fontSize: 14 }}>{a.full_name || "Conductor"}</b>
+                  <div style={{ fontSize: 12, color: "#475569" }}>
+                    Estado: <b>{a.status}</b> · Documentos: {a.document_count}/2
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  className="ghostBtn"
+                  onClick={() => void openApplicationDetail(a.id)}
+                >
+                  Revisar
+                </button>
+              </div>
+            ))
+          )}
+        </div>
+      )}
+
+      {tab === "monitor" && (
+        <div className="card" style={{ display: "grid", gap: 10 }}>
+          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+            <span className="fieldLabel" style={{ marginBottom: 0 }}>
+              Monitor de Viajes Activos y Frescura GPS
+            </span>
+            <button type="button" className="ghostBtn" onClick={() => void loadMonitor()}>
+              Actualizar
+            </button>
+          </div>
+          {!monitorData?.rides?.length ? (
+            <div style={{ fontSize: 13, color: "#64748b" }}>
+              No hay viajes activos en este momento.
+            </div>
+          ) : (
+            monitorData.rides.map((r: any) => (
+              <div key={r.id} className="reqItem" style={{ marginBottom: 0, fontSize: 12.5 }}>
+                <div style={{ display: "flex", justifyContent: "space-between" }}>
+                  <b>Estado: {r.status}</b>
+                  <span>GPS: {r.gps_status}</span>
+                </div>
+                <div>
+                  {r.origin_label} → {r.destination_label}
+                </div>
+                <div>Tarifa congelada: ${Number(r.quoted_price_mxn).toFixed(2)} MXN</div>
+              </div>
+            ))
+          )}
+        </div>
+      )}
+
+      {tab === "roster" && (
+        <div className="card" style={{ display: "grid", gap: 10 }}>
+          <span className="fieldLabel" style={{ marginBottom: 0 }}>
+            Padrón y Sanciones Auditables ({roster.length})
+          </span>
+          {roster.length === 0 ? (
+            <div style={{ fontSize: 13, color: "#64748b" }}>Sin conductores registrados.</div>
+          ) : (
+            roster.map((d) => (
+              <div key={d.id} className="reqItem" style={{ marginBottom: 0, display: "grid", gap: 8 }}>
+                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+                  <div>
+                    <b style={{ fontSize: 14 }}>{d.full_name || "Conductor"}</b>
+                    <div style={{ fontSize: 12, color: "#475569" }}>
+                      Estado: <b>{d.status}</b> · Sanciones activas: {d.active_sanctions}
+                    </div>
+                  </div>
+                  <div style={{ display: "flex", gap: 5 }}>
+                    <button
+                      type="button"
+                      className="ghostBtn"
+                      onClick={async () => {
+                        setSanctionTarget(sanctionTarget === d.id ? null : d.id);
+                        const list = await api.listDriverSanctions(d.id).catch(() => ({ sanctions: [] }));
+                        setActiveSanctions((prev) => ({ ...prev, [d.id]: list.sanctions }));
+                      }}
+                    >
+                      Gestionar
+                    </button>
+                  </div>
+                </div>
+
+                {sanctionTarget === d.id && (
+                  <div style={{ display: "grid", gap: 7, borderTop: "1px solid #cbd5e1", paddingTop: 8 }}>
+                    <div style={{ display: "flex", gap: 6 }}>
+                      <select
+                        className="miniInput"
+                        value={sanctionType}
+                        onChange={(e) => setSanctionType(e.target.value as "warning" | "suspension")}
+                      >
+                        <option value="warning">Amonestación</option>
+                        <option value="suspension">Suspensión inmediata</option>
+                      </select>
+                      <input
+                        className="miniInput"
+                        value={sanctionReason}
+                        onChange={(e) => setSanctionReason(e.target.value)}
+                        placeholder="Motivo auditable…"
+                      />
+                      <button
+                        type="button"
+                        className="ghostBtn"
+                        disabled={busy}
+                        onClick={() => void handleAddSanction(d.id)}
+                      >
+                        Aplicar
+                      </button>
+                    </div>
+
+                    {(activeSanctions[d.id] || [])
+                      .filter((s) => !s.lifted_at)
+                      .map((s) => (
+                        <div
+                          key={s.id}
+                          style={{
+                            background: "#ffffff",
+                            padding: 8,
+                            borderRadius: 10,
+                            border: "1px solid #e2e8f0",
+                            fontSize: 12,
+                            display: "grid",
+                            gap: 6
+                          }}
+                        >
+                          <div>
+                            <b>{s.sanction_type}:</b> {s.reason}
+                          </div>
+                          <div style={{ display: "flex", gap: 6 }}>
+                            <input
+                              className="miniInput"
+                              value={liftNote}
+                              onChange={(e) => setLiftNote(e.target.value)}
+                              placeholder="Nota de levantamiento…"
+                            />
+                            <button
+                              type="button"
+                              className="ghostBtn"
+                              disabled={busy}
+                              onClick={() => void handleLiftSanction(d.id, s.id)}
+                            >
+                              Levantar
+                            </button>
+                          </div>
+                        </div>
+                      ))}
+                  </div>
+                )}
+              </div>
+            ))
+          )}
+        </div>
+      )}
+
+      {tab === "reports" && (
+        <div className="card" style={{ display: "grid", gap: 12 }}>
+          <span className="fieldLabel" style={{ marginBottom: 0 }}>
+            Reportes Operativos (America/Mexico_City) e Incidentes SOS
+          </span>
+
+          <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr auto", gap: 6 }}>
+            <input
+              type="date"
+              className="miniInput"
+              value={reportFrom}
+              onChange={(e) => setReportFrom(e.target.value)}
+            />
+            <input
+              type="date"
+              className="miniInput"
+              value={reportTo}
+              onChange={(e) => setReportTo(e.target.value)}
+            />
+            <select
+              className="miniInput"
+              value={reportGroup}
+              onChange={(e) => setReportGroup(e.target.value as "day" | "week" | "month")}
+            >
+              <option value="day">Día</option>
+              <option value="week">Semana</option>
+              <option value="month">Mes</option>
+            </select>
+          </div>
+
+          <div className="navGrid">
+            <button
+              type="button"
+              className="btnDark"
+              style={{ height: 40 }}
+              onClick={() => void loadReportsAndIncidents()}
+            >
+              Consultar periodo
+            </button>
+            <button
+              type="button"
+              className="ghostBtn"
+              disabled={!reportData?.timeline?.length}
+              onClick={exportCsv}
+            >
+              Exportar CSV seguro
+            </button>
+          </div>
+
+          {reportData?.totals && (
+            <div className="reqItem" style={{ marginBottom: 0, fontSize: 12.5, display: "grid", gap: 4 }}>
+              <div>
+                <b>Solicitados:</b> {reportData.totals.requested} · <b>Completados:</b>{" "}
+                {reportData.totals.completed} · <b>Cancelados:</b> {reportData.totals.cancelled} (
+                {reportData.totals.cancellation_rate_percent}%)
+              </div>
+              <div>
+                <b>Tarifa bruta de viajes completados:</b> ${reportData.totals.gross_driver_fare_mxn}{" "}
+                MXN
+              </div>
+            </div>
+          )}
+
+          <div>
+            <span className="fieldLabel">Bandeja de Incidentes y SOS ({incidents.length})</span>
+            {incidents.length === 0 ? (
+              <div style={{ fontSize: 12.5, color: "#64748b" }}>Sin incidentes reportados.</div>
+            ) : (
+              incidents.slice(0, 10).map((inc) => (
+                <div key={inc.id} className="reqItem" style={{ fontSize: 12.5 }}>
+                  <div>
+                    <b>[{inc.status}]</b> {inc.category}: {inc.description}
+                  </div>
+                </div>
+              ))
+            )}
+          </div>
         </div>
       )}
     </div>

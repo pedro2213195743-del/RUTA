@@ -1,40 +1,105 @@
 import { useEffect, useRef, useState } from "react";
-import { fileToDataUrl, loadLocalDocs, resizeDataUrl } from "./proTypes";
 
-export function Avatar({ userId, src, thumb, name, size = 46, onZoom }: { userId?: string; src?: string; thumb?: string; name: string; size?: number; onZoom?: (u: string, label: string) => void }) {
-  const [failed, setFailed] = useState(false);
-  useEffect(() => setFailed(false), [src, thumb, userId]);
-  const local = userId ? loadLocalDocs(userId).selfie : undefined;
-  const active = local || (!failed && src ? src : thumb || "");
-  const initials = (name || "R").trim().split(/\s+/).slice(0, 2).map((w) => w[0]?.toUpperCase() || "").join("") || "R";
+export function Avatar({
+  name,
+  size = 44
+}: {
+  name: string;
+  size?: number;
+}) {
+  const initials =
+    (name || "R")
+      .trim()
+      .split(/\s+/)
+      .slice(0, 2)
+      .map((w) => w[0]?.toUpperCase() || "")
+      .join("") || "R";
 
-  if (!active) {
-    return <div className="avatarCircle" style={{ width: size, height: size, fontSize: Math.round(size * 0.36) }}>{initials}</div>;
-  }
   return (
-    <img
-      src={active}
-      alt={name}
+    <div
       className="avatarCircle"
-      style={{ width: size, height: size, cursor: onZoom ? "zoom-in" : "default" }}
-      onError={() => setFailed(true)}
-      onClick={() => onZoom?.(active, name)}
-    />
-  );
-}
-
-export function PhotoLightbox({ item, onClose }: { item: { src: string; title: string } | null; onClose: () => void }) {
-  if (!item) return null;
-  return (
-    <div className="zoomBackdrop" onClick={onClose}>
-      <div style={{ color: "#ffffff", fontWeight: 800, fontSize: 14, textAlign: "center" }}>{item.title}</div>
-      <img src={item.src} alt={item.title} className="zoomImg" onClick={(e) => e.stopPropagation()} />
-      <button type="button" className="ghostBtn" style={{ background: "#ffffff", color: "#0f172a" }} onClick={onClose}>Cerrar vista</button>
+      style={{ width: size, height: size, fontSize: Math.round(size * 0.36) }}
+      aria-hidden="true"
+    >
+      {initials}
     </div>
   );
 }
 
-export function LiveCameraModal({ mode, title, onCapture, onClose }: { mode: "selfie" | "id"; title: string; onCapture: (dataUrl: string) => void; onClose: () => void }) {
+export function PhotoLightbox({
+  item,
+  onClose
+}: {
+  item: { src: string; title: string; expiresNote?: string } | null;
+  onClose: () => void;
+}) {
+  useEffect(() => {
+    if (!item) return;
+    try {
+      window.RutaNative?.setPrivacyScreen?.(true);
+    } catch {
+      // Ignore outside Android WebView
+    }
+    return () => {
+      try {
+        window.RutaNative?.setPrivacyScreen?.(false);
+      } catch {
+        // Ignore
+      }
+    };
+  }, [item]);
+
+  if (!item) return null;
+  return (
+    <div className="zoomBackdrop" role="dialog" aria-modal="true" onClick={onClose}>
+      <div style={{ color: "#ffffff", fontWeight: 800, fontSize: 14, textAlign: "center" }}>
+        <div>{item.title}</div>
+        {item.expiresNote && (
+          <div style={{ fontSize: 11.5, color: "#a7f3d0", marginTop: 3 }}>{item.expiresNote}</div>
+        )}
+      </div>
+      <img
+        src={item.src}
+        alt={item.title}
+        className="zoomImg"
+        onClick={(e) => e.stopPropagation()}
+      />
+      <button
+        type="button"
+        className="ghostBtn"
+        style={{ background: "#ffffff", color: "#0f172a" }}
+        onClick={onClose}
+      >
+        Cerrar vista segura
+      </button>
+    </div>
+  );
+}
+
+function dataUrlToJpegFile(dataUrl: string, fileName: string): File {
+  const parts = dataUrl.split(",");
+  const b64 = parts[1] || "";
+  const bin = atob(b64);
+  const bytes = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) {
+    bytes[i] = bin.charCodeAt(i);
+  }
+  return new File([bytes], fileName, { type: "image/jpeg" });
+}
+
+export function LiveCameraModal({
+  title,
+  frontCamera = false,
+  fileName,
+  onCaptureFile,
+  onClose
+}: {
+  title: string;
+  frontCamera?: boolean;
+  fileName: string;
+  onCaptureFile: (file: File) => void;
+  onClose: () => void;
+}) {
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
   const [camErr, setCamErr] = useState("");
@@ -46,13 +111,21 @@ export function LiveCameraModal({ mode, title, onCapture, onClose }: { mode: "se
   };
 
   const startCam = async () => {
-    setCamErr(""); setReady(false); stopCam();
+    setCamErr("");
+    setReady(false);
+    stopCam();
     try {
-      if (!navigator.mediaDevices?.getUserMedia) throw new Error("Cámara WebRTC no disponible");
+      if (!navigator.mediaDevices?.getUserMedia) {
+        throw new Error("Cámara WebRTC no disponible");
+      }
       let st: MediaStream;
       try {
         st = await navigator.mediaDevices.getUserMedia({
-          video: { facingMode: mode === "selfie" ? { ideal: "user" } : { ideal: "environment" }, width: { ideal: mode === "selfie" ? 640 : 1280 }, height: { ideal: mode === "selfie" ? 640 : 720 } },
+          video: {
+            facingMode: frontCamera ? { ideal: "user" } : { ideal: "environment" },
+            width: { ideal: 1280 },
+            height: { ideal: 720 }
+          },
           audio: false
         });
       } catch {
@@ -66,80 +139,188 @@ export function LiveCameraModal({ mode, title, onCapture, onClose }: { mode: "se
       }
     } catch {
       if (window.RutaCamera?.captureLiveOnly) {
-        window.__onRutaNativeCamera = async (d, err) => {
-          if (d) { onCapture(await resizeDataUrl(d, mode === "selfie" ? 360 : 840, mode === "selfie" ? 360 : 540, mode === "selfie", 0.76)); onClose(); }
-          else setCamErr(err || "No se pudo abrir la cámara.");
+        window.__onRutaNativeCamera = (dataUrl, err) => {
+          if (dataUrl) {
+            onCaptureFile(dataUrlToJpegFile(dataUrl, fileName));
+            onClose();
+          } else {
+            setCamErr(err || "No se pudo capturar la imagen con la cámara.");
+          }
         };
-        window.RutaCamera.captureLiveOnly(mode === "selfie");
+        window.RutaCamera.captureLiveOnly(frontCamera);
         return;
       }
-      setCamErr("Permite el acceso a la cámara para continuar. Por seguridad no se admiten imágenes de galería para la selfie.");
+      setCamErr("Permite el acceso a la cámara o selecciona una fotografía nítida de tu INE.");
     }
   };
 
-  useEffect(() => { void startCam(); return () => stopCam(); }, [mode]);
+  useEffect(() => {
+    try {
+      window.RutaNative?.setPrivacyScreen?.(true);
+    } catch {
+      // Ignore
+    }
+    void startCam();
+    return () => {
+      stopCam();
+      try {
+        window.RutaNative?.setPrivacyScreen?.(false);
+      } catch {
+        // Ignore
+      }
+    };
+  }, [frontCamera]);
 
   const snap = () => {
     const v = videoRef.current;
     if (!v || !v.videoWidth) return;
     const c = document.createElement("canvas");
-    if (mode === "selfie") {
-      const side = Math.min(v.videoWidth, v.videoHeight), sx = (v.videoWidth - side) / 2, sy = (v.videoHeight - side) / 2;
-      c.width = 360; c.height = 360;
-      const ctx = c.getContext("2d");
-      if (ctx) { ctx.translate(360, 0); ctx.scale(-1, 1); ctx.drawImage(v, sx, sy, side, side, 0, 0, 360, 360); }
-    } else {
-      const ratio = Math.min(1, 840 / v.videoWidth, 540 / v.videoHeight);
-      c.width = Math.round(v.videoWidth * ratio); c.height = Math.round(v.videoHeight * ratio);
-      c.getContext("2d")?.drawImage(v, 0, 0, c.width, c.height);
-    }
-    stopCam();
-    onCapture(c.toDataURL("image/jpeg", 0.76));
-    onClose();
+    const ratio = Math.min(1, 1280 / v.videoWidth, 860 / v.videoHeight);
+    c.width = Math.max(1, Math.round(v.videoWidth * ratio));
+    c.height = Math.max(1, Math.round(v.videoHeight * ratio));
+    const ctx = c.getContext("2d");
+    if (!ctx) return;
+    ctx.drawImage(v, 0, 0, c.width, c.height);
+    c.toBlob(
+      (blob) => {
+        if (!blob) return;
+        stopCam();
+        onCaptureFile(new File([blob], fileName, { type: "image/jpeg" }));
+        onClose();
+      },
+      "image/jpeg",
+      0.86
+    );
   };
 
   return (
-    <div className="zoomBackdrop">
+    <div className="zoomBackdrop" role="dialog" aria-modal="true">
       <div className="camBox" style={{ width: "100%", maxWidth: 380 }}>
         <div style={{ fontWeight: 900, fontSize: 15 }}>{title}</div>
         <div style={{ fontSize: 12, color: "#cbd5e1" }}>
-          {mode === "selfie" ? "Fotografía en vivo obligatoria (sin galería). Centra tu rostro en el círculo." : "Enfoca tu identificación oficial completa y sin reflejos."}
+          Enfoca tu identificación oficial completa, legible y sin reflejos. Se enviará cifrada al almacenamiento privado.
         </div>
-        <div className={mode === "selfie" ? "camViewport" : "camViewport cardRatio"}>
-          <video ref={videoRef} autoPlay playsInline muted className={mode === "selfie" ? "camVideo mirror" : "camVideo"} onLoadedMetadata={() => setReady(true)} />
-          <div className={mode === "selfie" ? "camGuideRing" : "camGuideRect"} />
+        <div className="camViewport cardRatio">
+          <video
+            ref={videoRef}
+            autoPlay
+            playsInline
+            muted
+            className="camVideo"
+            onLoadedMetadata={() => setReady(true)}
+          />
+          <div className="camGuideRect" />
         </div>
         {camErr && (
           <div style={{ fontSize: 12, color: "#fca5a5", fontWeight: 700 }}>
             {camErr}
             {window.RutaCamera?.captureLiveOnly && (
-              <button type="button" className="ghostBtn" style={{ marginTop: 6, width: "100%" }} onClick={() => window.RutaCamera?.captureLiveOnly?.(mode === "selfie")}>📸 Abrir cámara nativa</button>
+              <button
+                type="button"
+                className="ghostBtn"
+                style={{ marginTop: 6, width: "100%" }}
+                onClick={() => window.RutaCamera?.captureLiveOnly?.(frontCamera)}
+              >
+                Abrir cámara nativa
+              </button>
             )}
           </div>
         )}
         <div className="navGrid">
-          <button type="button" className="ghostBtn" onClick={() => { stopCam(); onClose(); }}>Cancelar</button>
-          <button type="button" className="btnPrimary" style={{ height: 42 }} disabled={!ready} onClick={snap}>📸 Capturar ahora</button>
+          <button
+            type="button"
+            className="ghostBtn"
+            onClick={() => {
+              stopCam();
+              onClose();
+            }}
+          >
+            Cancelar
+          </button>
+          <button
+            type="button"
+            className="btnPrimary"
+            style={{ height: 42 }}
+            disabled={!ready}
+            onClick={snap}
+          >
+            Capturar INE
+          </button>
         </div>
       </div>
     </div>
   );
 }
 
-export function IdDocField({ label, value, onChange, onOpenCam, onZoom }: { label: string; value: string; onChange: (v: string) => void; onOpenCam: () => void; onZoom: (s: string, t: string) => void }) {
+export function IneUploadSlot({
+  label,
+  status,
+  uploading,
+  onSelectFile,
+  onOpenCamera
+}: {
+  label: string;
+  status?: "pending" | "approved" | "correction_required" | null;
+  uploading: boolean;
+  onSelectFile: (file: File) => void;
+  onOpenCamera: () => void;
+}) {
   const fileRef = useRef<HTMLInputElement | null>(null);
+
+  const statusText =
+    status === "approved"
+      ? "Aprobado por administración"
+      : status === "correction_required"
+        ? "Requiere nueva captura legible"
+        : status === "pending"
+          ? "Cargado en almacenamiento privado (en revisión)"
+          : "Pendiente de cargar";
+
+  const statusColor =
+    status === "approved"
+      ? "#047857"
+      : status === "correction_required"
+        ? "#b91c1c"
+        : status === "pending"
+          ? "#0369a1"
+          : "#64748b";
+
   return (
-    <div className={value ? "docSlot done" : "docSlot"}>
-      <div style={{ fontSize: 11.5, fontWeight: 800, color: "#0f172a" }}>{label}</div>
-      {value ? (
-        <img src={value} alt={label} className="docThumb" onClick={() => onZoom(value, label)} />
-      ) : (
-        <div style={{ height: 64, display: "flex", alignItems: "center", justifyContent: "center", fontSize: 24, color: "#64748b" }}>🪪</div>
-      )}
-      <input ref={fileRef} type="file" accept="image/*" style={{ display: "none" }} onChange={async (e) => { const f = e.target.files?.[0]; if (f) onChange(await fileToDataUrl(f)); e.target.value = ""; }} />
-      <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 5 }}>
-        <button type="button" className="ghostBtn" style={{ padding: "6px 4px", fontSize: 11 }} onClick={onOpenCam}>📷 Cámara</button>
-        <button type="button" className="ghostBtn" style={{ padding: "6px 4px", fontSize: 11 }} onClick={() => fileRef.current?.click()}>🖼️ Subir</button>
+    <div className={status ? "docSlot done" : "docSlot"}>
+      <div style={{ fontSize: 12, fontWeight: 800, color: "#0f172a" }}>{label}</div>
+      <div style={{ fontSize: 11.5, fontWeight: 700, color: statusColor, minHeight: 32 }}>
+        {uploading ? "Subiendo documento cifrado…" : statusText}
+      </div>
+      <input
+        ref={fileRef}
+        type="file"
+        accept="image/jpeg,image/png,image/heic"
+        style={{ display: "none" }}
+        onChange={(e) => {
+          const f = e.target.files?.[0];
+          if (f) onSelectFile(f);
+          e.target.value = "";
+        }}
+      />
+      <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 6 }}>
+        <button
+          type="button"
+          className="ghostBtn"
+          style={{ padding: "7px 4px", fontSize: 11.5 }}
+          disabled={uploading}
+          onClick={onOpenCamera}
+        >
+          Cámara
+        </button>
+        <button
+          type="button"
+          className="ghostBtn"
+          style={{ padding: "7px 4px", fontSize: 11.5 }}
+          disabled={uploading}
+          onClick={() => fileRef.current?.click()}
+        >
+          Archivo
+        </button>
       </div>
     </div>
   );

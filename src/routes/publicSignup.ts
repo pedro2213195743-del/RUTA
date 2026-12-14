@@ -22,8 +22,8 @@ const phoneField = z
 const baseSchema = z.object({
   phone: phoneField,
   fullName: z.string().trim().min(3, "Ingresa tu nombre completo").max(120),
-  privacyAccepted: z.literal(true, {
-    errorMap: () => ({ message: "Debes aceptar el aviso de privacidad para continuar" })
+  privacyAccepted: z.boolean().refine((v) => v === true, {
+    message: "Debes aceptar el aviso de privacidad para continuar"
   })
 });
 
