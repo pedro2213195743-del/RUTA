@@ -1,0 +1,46 @@
+databases:
+  - name: chofi-postgres
+    databaseName: chofi_prod
+    user: chofi_user
+    plan: free
+    postgresMajorVersion: "16"
+
+services:
+  - type: web
+    name: chofi-api
+    runtime: node
+    plan: free
+    buildCommand: npm ci --include=dev --no-audit --no-fund && npm run build
+    startCommand: npm run migrate && npm start
+    healthCheckPath: /api/health/ready
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: DATABASE_URL
+        fromDatabase:
+          name: chofi-postgres
+          property: connectionString
+      - key: AUTH_JWT_SECRET
+        generateValue: true
+      - key: AUTH_JWT_ISSUER
+        value: https://chofi-api.onrender.com
+      - key: AUTH_JWT_AUDIENCE
+        value: ruta-api
+      - key: CORS_ORIGINS
+        value: https://pedro2213195743-del.github.io,https://appassets.androidplatform.net
+      - key: APP_PUBLIC_URL
+        value: https://pedro2213195743-del.github.io
+      - key: S3_REGION
+        value: auto
+      - key: S3_BUCKET
+        value: chofi-documentos-privados
+      - key: S3_SSE_AES256
+        value: "false"
+      - key: TWILIO_ACCOUNT_SID
+        value: AC00000000000000000000000000000000
+      - key: TWILIO_VERIFY_SERVICE_SID
+        value: VA00000000000000000000000000000000
+      - key: TWILIO_AUTH_TOKEN
+        generateValue: true
+      - key: GOOGLE_MAPS_DAILY_CAP
+        value: "5000"
