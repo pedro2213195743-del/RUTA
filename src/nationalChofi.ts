@@ -2,8 +2,8 @@ import type express from "express";
 import multer from "multer";
 import { env } from "./config.js";
 import { pool } from "./db.js";
-import { authenticate, requireAdmin, requireDriver } from "./auth.js";
-import { computeApplicationDocStatus, detectImageType, isUuid, normalizeMexicanPhone } from "./domain.js";
+import { authenticate, issueAccessToken, requireAdmin, requireDriver } from "./auth.js";
+import { MAX_REGISTERED_DRIVERS, computeApplicationDocStatus, detectImageType, isUuid, normalizeMexicanPhone } from "./domain.js";
 import { logger } from "./logger.js";
 import { COVERAGE_MUNICIPALITIES, type CoverageMunicipality } from "./municipalitiesCatalog.js";
 
@@ -228,6 +228,130 @@ export function installNationalChofiMiddleware(app: express.Express): void {
       return res.status(403).json({ error: "Número no habilitado en este acceso." });
     }
     next();
+  });
+
+  app.post("/api/public/direct-access", async (req, res) => {
+    const role = req.body?.role === "driver" ? "driver" : req.body?.role === "passenger" ? "passenger" : null;
+    const fullName = String(req.body?.fullName || "").trim();
+    const phone = normalizeMexicanPhone(req.body?.phone);
+    const privacyAccepted = req.body?.privacyAccepted === true;
+
+    if (!role) {
+      return res.status(400).json({ error: "Selecciona Alta Pasajero o Alta Conductor." });
+    }
+    if (fullName.length < 3 || fullName.length > 120) {
+      return res.status(400).json({ error: "Ingresa tu nombre completo (mínimo 3 caracteres)." });
+    }
+    if (!phone) {
+      return res.status(400).json({ error: "Ingresa un número celular mexicano válido de 10 dígitos." });
+    }
+    if (phone === reservedAdminPhone) {
+      return res.status(403).json({ error: "Este número es de uso exclusivo para el Administrador." });
+    }
+    if (!privacyAccepted) {
+      return res.status(400).json({ error: "Debes aceptar el aviso de privacidad para continuar." });
+    }
+
+    const client = await pool.connect();
+    let inTx = false;
+    try {
+      await client.query("BEGIN");
+      inTx = true;
+
+      const existing = await client.query(
+        `SELECT i.user_id, i.role, i.is_active
+           FROM auth_phone_identities i
+          WHERE i.phone_e164 = $1
+          FOR UPDATE`,
+        [phone]
+      );
+
+      if (existing.rowCount && existing.rows[0]) {
+        const row = existing.rows[0];
+        if (!row.is_active) {
+          await client.query("ROLLBACK");
+          inTx = false;
+          return res.status(403).json({ error: "Esta cuenta se encuentra suspendida." });
+        }
+        if (row.role === "admin") {
+          await client.query("ROLLBACK");
+          inTx = false;
+          return res.status(403).json({ error: "Este número es de uso exclusivo para el Administrador." });
+        }
+        if (row.role !== role) {
+          await client.query("ROLLBACK");
+          inTx = false;
+          const label = row.role === "driver" ? "Alta Conductor" : "Alta Pasajero";
+          return res.status(409).json({
+            error: `Este número ya está registrado en ${label}. Selecciona la pestaña ${label} para entrar.`
+          });
+        }
+
+        await client.query("UPDATE users SET full_name = $1 WHERE id = $2", [fullName, row.user_id]);
+        await client.query("COMMIT");
+        inTx = false;
+
+        const accessToken = await issueAccessToken(String(row.user_id), role);
+        return res.json({ success: true, accessToken, tokenType: "Bearer", expiresIn: 7200, role });
+      }
+
+      if (role === "driver") {
+        const capRow = await client.query(
+          "SELECT max_authorized FROM driver_capacity_control WHERE id = 1 FOR UPDATE"
+        );
+        const maxCap = Math.min(
+          MAX_REGISTERED_DRIVERS,
+          Number(capRow.rows[0]?.max_authorized ?? MAX_REGISTERED_DRIVERS)
+        );
+        const usedRes = await client.query(
+          `SELECT GREATEST(
+             (SELECT count(*)::int FROM auth_phone_identities WHERE role = 'driver' AND is_active = TRUE),
+             (SELECT count(*)::int FROM driver_applications WHERE status <> 'rejected')
+           )::int AS total`
+        );
+        if (Number(usedRes.rows[0]?.total ?? 0) >= maxCap) {
+          await client.query("ROLLBACK");
+          inTx = false;
+          return res.status(409).json({
+            error: `El cupo máximo de ${maxCap} conductores registrados está completo.`,
+            capacity: maxCap
+          });
+        }
+      }
+
+      const uRes = await client.query(
+        `INSERT INTO users(full_name, privacy_accepted_at, privacy_notice_version)
+         VALUES($1, NOW(), $2) RETURNING id`,
+        [fullName, env.PRIVACY_NOTICE_VERSION]
+      );
+      const userId = String(uRes.rows[0].id);
+
+      await client.query(
+        `INSERT INTO auth_phone_identities(user_id, phone_e164, role, phone_verified_at)
+         VALUES($1, $2, $3, NOW())`,
+        [userId, phone, role]
+      );
+
+      if (role === "driver") {
+        await client.query(
+          `INSERT INTO driver_applications(user_id, status, submitted_at)
+           VALUES($1, 'documentation_incomplete', NOW())`,
+          [userId]
+        );
+      }
+
+      await client.query("COMMIT");
+      inTx = false;
+
+      const accessToken = await issueAccessToken(userId, role);
+      return res.status(201).json({ success: true, accessToken, tokenType: "Bearer", expiresIn: 7200, role });
+    } catch (err: any) {
+      if (inTx) await client.query("ROLLBACK").catch(() => undefined);
+      logger.error("direct_public_access_failed", { err, role });
+      return res.status(500).json({ error: "No fue posible procesar el acceso en este momento." });
+    } finally {
+      client.release();
+    }
   });
 
   app.get("/api/coverage/municipalities", (req, res) => {
