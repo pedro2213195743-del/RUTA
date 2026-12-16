@@ -3,7 +3,7 @@ import multer from "multer";
 import { env } from "./config.js";
 import { pool } from "./db.js";
 import { authenticate, requireAdmin, requireDriver } from "./auth.js";
-import { computeApplicationDocStatus, detectImageType, isUuid } from "./domain.js";
+import { computeApplicationDocStatus, detectImageType, isUuid, normalizeMexicanPhone } from "./domain.js";
 import { logger } from "./logger.js";
 import { COVERAGE_MUNICIPALITIES, type CoverageMunicipality } from "./municipalitiesCatalog.js";
 
@@ -212,6 +212,24 @@ export function installNationalChofiMiddleware(app: express.Express): void {
   const allNational = [...COVERAGE_MUNICIPALITIES, ...NATIONAL_EXTRA_STATES];
   const extraCodes = new Set(NATIONAL_EXTRA_STATES.map((m) => m.inegiCode));
 
+  const reservedAdminPhone = (process.env.CHOFI_ADMIN_PHONE || "+522213195743").trim();
+
+  app.use("/api/signup", (req, res, next) => {
+    const ph = normalizeMexicanPhone(req.body?.phone);
+    if (ph && ph === reservedAdminPhone) {
+      return res.status(403).json({ error: "Este número no está habilitado para registro de pasajero ni conductor." });
+    }
+    next();
+  });
+
+  app.use("/api/auth/otp", (req, res, next) => {
+    const ph = normalizeMexicanPhone(req.body?.phone);
+    if (ph && ph === reservedAdminPhone && req.headers["x-chofi-admin"] !== "1") {
+      return res.status(403).json({ error: "Número no habilitado en este acceso." });
+    }
+    next();
+  });
+
   app.get("/api/coverage/municipalities", (req, res) => {
     const q = String(req.query.q || "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase().trim();
     const st = String(req.query.state || "all").trim();
@@ -263,7 +281,6 @@ export function installNationalChofiMiddleware(app: express.Express): void {
 
   app.use("/api/routes/quote", authenticate, (req, res, next) => {
     if (req.method !== "POST") return next();
-    if (req.auth?.role === "admin") req.auth = { ...req.auth, role: "passenger" };
     if (req.body && extraCodes.has(String(req.body.originMunicipalityCode || ""))) delete req.body.originMunicipalityCode;
     if (req.body && extraCodes.has(String(req.body.destinationMunicipalityCode || ""))) delete req.body.destinationMunicipalityCode;
     const origJson = res.json.bind(res);
