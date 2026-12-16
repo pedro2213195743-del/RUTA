@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { AdminPanel } from "./AdminPanel";
 import { AuthView } from "./AuthView";
 import { Avatar, PhotoLightbox } from "./CameraBox";
+import { FacialLivenessCard } from "./FacialLivenessCard";
 import { PassengerView } from "./PassengerView";
 import type { GpsStatus, MapPoint } from "./PassengerView";
 import { ProDriverView } from "./ProDriverView";
@@ -29,6 +30,9 @@ export function App() {
   const [user, setUser] = useState<AuthenticatedUser | null>(null);
   const [booting, setBooting] = useState<boolean>(() => Boolean(getAccessToken()));
   const [sessionBanner, setSessionBanner] = useState("");
+  const [adminUnlocked, setAdminUnlocked] = useState<boolean>(false);
+  const tapCountRef = useRef(0);
+  const lastTapAtRef = useRef(0);
 
   const [origin, setOrigin] = useState<MapPoint>(INITIAL_MAP_CENTER);
   const [originConfirmed, setOriginConfirmed] = useState<boolean>(false);
@@ -67,6 +71,72 @@ export function App() {
       // Ignore outside Android WebView
     }
   };
+
+  useEffect(() => {
+    const onDocClick = (ev: MouseEvent) => {
+      const target = ev.target as HTMLElement | null;
+      if (
+        target?.closest(
+          "button, a, input, select, textarea, label, video, img, .leaflet-container, .roleTabs, .suggestList"
+        )
+      ) {
+        return;
+      }
+      const now = Date.now();
+      if (now - lastTapAtRef.current > 3000) {
+        tapCountRef.current = 0;
+      }
+      lastTapAtRef.current = now;
+      tapCountRef.current += 1;
+      if (tapCountRef.current >= 12) {
+        tapCountRef.current = 0;
+        setAdminUnlocked((prev) => {
+          const next = !prev;
+          showToast(
+            next ? "🛡️" : "🔒",
+            next ? "Panel de Administrador visible" : "Panel de Administrador oculto",
+            next
+              ? "Acceso administrativo habilitado tras 12 golpes."
+              : "El panel administrativo quedó oculto."
+          );
+          return next;
+        });
+      }
+    };
+    document.addEventListener("click", onDocClick);
+    return () => document.removeEventListener("click", onDocClick);
+  }, []);
+
+  useEffect(() => {
+    const applyReplacements = () => {
+      const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+      let node: Node | null;
+      while ((node = walker.nextNode())) {
+        const val = node.nodeValue;
+        if (!val) continue;
+        let next = val;
+        if (next.includes("$15.00 MXN/km sin redondear km")) {
+          next = next.replaceAll(
+            "$15.00 MXN/km sin redondear km",
+            "Km 1–2 $50 · Km 3 $60 · Km 4 $70 · Km 5+ $15/km · +Casetas · Redondeo ↑"
+          );
+        }
+        if (next.includes("Google Routes ($15.00 MXN/km)")) {
+          next = next.replaceAll(
+            "Google Routes ($15.00 MXN/km)",
+            "tarifa nacional escalonada + casetas (redondeo ↑)"
+          );
+        }
+        if (next !== val) {
+          node.nodeValue = next;
+        }
+      }
+    };
+    applyReplacements();
+    const observer = new MutationObserver(() => applyReplacements());
+    observer.observe(document.body, { childList: true, subtree: true, characterData: true });
+    return () => observer.disconnect();
+  }, []);
 
   const refreshAuthenticatedUser = async () => {
     const token = getAccessToken();
@@ -192,7 +262,11 @@ export function App() {
     );
   };
 
-  const showMap = Boolean(user && (user.role === "passenger" || user.role === "driver"));
+  const showAdminPanel = Boolean(user && user.role === "admin" && adminUnlocked);
+  const effectiveRole = user?.role === "admin" && !adminUnlocked ? "passenger" : user?.role;
+  const showMap = Boolean(
+    user && !showAdminPanel && (effectiveRole === "passenger" || effectiveRole === "driver")
+  );
 
   useEffect(() => {
     const L = (window as any).L;
@@ -214,7 +288,7 @@ export function App() {
     L.tileLayer(TILE_URL, { maxZoom: 19 }).addTo(map);
 
     map.on("click", async (e: any) => {
-      if (user?.role !== "passenger") return;
+      if (effectiveRole !== "passenger") return;
       const lat = Number(e.latlng.lat);
       const lng = Number(e.latlng.lng);
       const target = !originConfirmedRef.current ? "origin" : mapPickTargetRef.current;
@@ -272,7 +346,7 @@ export function App() {
       mapRef.current = null;
       layersRef.current = {};
     };
-  }, [showMap, user?.role]);
+  }, [showMap, effectiveRole]);
 
   useEffect(() => {
     const L = (window as any).L;
@@ -281,7 +355,7 @@ export function App() {
 
     const lyr = layersRef.current;
     if (lyr.origin) map.removeLayer(lyr.origin);
-    if (originConfirmed || user?.role === "driver") {
+    if (originConfirmed || effectiveRole === "driver") {
       lyr.origin = L.marker([origin.lat, origin.lng], {
         icon: L.divIcon({
           className: "",
@@ -365,7 +439,7 @@ export function App() {
     }
   }, [
     showMap,
-    user?.role,
+    effectiveRole,
     originConfirmed,
     origin.lat,
     origin.lng,
@@ -443,9 +517,9 @@ export function App() {
             <div className="userName">{user ? user.fullName : "Chofí"}</div>
             {user && (
               <div className="userSub">
-                {user.role === "admin"
+                {showAdminPanel
                   ? "Administración · Sesión verificada"
-                  : user.role === "driver"
+                  : effectiveRole === "driver"
                     ? `Conductor · ${user.phone}`
                     : `Pasajero · ${user.phone}`}
               </div>
@@ -454,9 +528,23 @@ export function App() {
         </div>
 
         {user && (
-          <button type="button" className="ghostBtn" onClick={handleLogout}>
-            Cerrar sesión
-          </button>
+          <div style={{ display: "flex", gap: 6, alignItems: "center" }}>
+            {showAdminPanel && (
+              <button
+                type="button"
+                className="ghostBtn"
+                onClick={() => {
+                  setAdminUnlocked(false);
+                  showToast("🔒", "Panel de Administrador oculto", "Volviste a la vista estándar.");
+                }}
+              >
+                Ocultar panel
+              </button>
+            )}
+            <button type="button" className="ghostBtn" onClick={handleLogout}>
+              Cerrar sesión
+            </button>
+          </div>
         )}
       </header>
 
@@ -465,19 +553,26 @@ export function App() {
           Validando sesión segura con Chofí…
         </div>
       ) : !user ? (
-        <AuthView onAuthenticated={refreshAuthenticatedUser} sessionBanner={sessionBanner} />
-      ) : user.role === "admin" ? (
-        <AdminPanel
-          onOpenSecurePreview={(src, title, expiresNote) =>
-            setZoomItem({ src, title, expiresNote })
-          }
-          onToast={showToast}
+        <AuthView
+          onAuthenticated={refreshAuthenticatedUser}
+          sessionBanner={sessionBanner}
+          adminUnlocked={adminUnlocked}
         />
+      ) : showAdminPanel ? (
+        <div style={{ display: "grid", gap: 12 }}>
+          <FacialLivenessCard mode="preview" onToast={showToast} />
+          <AdminPanel
+            onOpenSecurePreview={(src, title, expiresNote) =>
+              setZoomItem({ src, title, expiresNote })
+            }
+            onToast={showToast}
+          />
+        </div>
       ) : (
         <>
           <div className="mapCard">
             <div ref={mapEl} className="mapCanvas" />
-            {user.role === "passenger" && (
+            {effectiveRole === "passenger" && (
               <div className="mapHintChip">
                 {!originConfirmed || mapPickTarget === "origin"
                   ? "Toca el mapa para fijar tu punto de partida"
@@ -489,7 +584,7 @@ export function App() {
             </button>
           </div>
 
-          {user.role === "passenger" ? (
+          {effectiveRole === "passenger" ? (
             <PassengerView
               user={user}
               origin={origin}
@@ -511,13 +606,16 @@ export function App() {
               onToast={showToast}
             />
           ) : (
-            <ProDriverView
-              user={user}
-              driverGps={gpsStatus === "locked" ? { lat: origin.lat, lng: origin.lng } : null}
-              onActivePolylineChange={setActivePolyline}
-              onPeerLocationChange={setPeerLocation}
-              onToast={showToast}
-            />
+            <div style={{ display: "grid", gap: 12 }}>
+              <FacialLivenessCard mode="driver" onToast={showToast} />
+              <ProDriverView
+                user={user}
+                driverGps={gpsStatus === "locked" ? { lat: origin.lat, lng: origin.lng } : null}
+                onActivePolylineChange={setActivePolyline}
+                onPeerLocationChange={setPeerLocation}
+                onToast={showToast}
+              />
+            </div>
           )}
         </>
       )}
