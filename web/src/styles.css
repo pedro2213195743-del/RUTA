@@ -70,8 +70,8 @@ html, body, #root { width: 100%; min-height: 100%; font-family: Inter, -apple-sy
 
 .driverHero { background: linear-gradient(135deg, #0f172a, #1e293b); color: #ffffff; border-radius: 18px; padding: 14px 16px; display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 12px; }
 .reqItem { border: 1.5px solid #cbd5e1; border-radius: 16px; padding: 13px; background: #f8fafc; margin-bottom: 10px; }
-.pinOrig { width: 20px; height: 20px; border-radius: 50%; background: #10b981; border: 3px solid #ffffff; box-shadow: 0 0 0 5px rgba(16, 185, 129, 0.25), 0 2px 6px rgba(15, 23, 42, 0.3); }
-.pinDest { width: 20px; height: 20px; border-radius: 5px; background: #0f172a; border: 3px solid #ffffff; box-shadow: 0 2px 8px rgba(15, 23, 42, 0.35); }
+.pinOrig { width: 20px; height: 20px; border-radius: 50%; background: #1a73e8; border: 3px solid #ffffff; box-shadow: 0 0 0 6px rgba(26, 115, 232, 0.28), 0 2px 6px rgba(15, 23, 42, 0.35); }
+.pinDest { width: 22px; height: 22px; border-radius: 50% 50% 50% 0; transform: rotate(-45deg); background: #ea4335; border: 2.5px solid #ffffff; box-shadow: 0 3px 8px rgba(15, 23, 42, 0.38); }
 
 .avatarCircle { border-radius: 50%; object-fit: cover; border: 2px solid #10b981; background: #0f172a; color: #ffffff; display: inline-flex; align-items: center; justify-content: center; font-weight: 900; flex-shrink: 0; overflow: hidden; }
 .personBanner { display: flex; align-items: center; gap: 11px; background: #ffffff; border: 1.5px solid #cbd5e1; border-radius: 14px; padding: 10px 12px; }
@@ -116,3 +116,4 @@ html, body, #root { width: 100%; min-height: 100%; font-family: Inter, -apple-sy
   border: 1px solid #a7f3d0;
   color: #065f46;
 }
+html, body { touch-action: manipulation; -webkit-tap-highlight-color: transparent; }
