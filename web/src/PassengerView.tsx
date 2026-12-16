@@ -8,6 +8,7 @@ import type {
   RouteQuoteOption
 } from "./api";
 import { MunicipalitySelector } from "./MunicipalitySelector";
+import { UserStatsBanner } from "./StatsAndExampleWidgets";
 import {
   INITIAL_OPERATING_HUB,
   getMunicipalityByCode
@@ -1199,6 +1200,7 @@ export function PassengerView({
 
   return (
     <div className="card" style={{ display: "grid", gap: 12 }}>
+      <UserStatsBanner role="passenger" refreshTrigger={historyRides.length} />
       <div>
         <label className="fieldLabel" htmlFor="ruta-dest-input">
           Destino
@@ -1421,7 +1423,7 @@ export function PassengerView({
             if (next) void refreshHistory();
           }}
         >
-          {showHistory ? "Ocultar historial de viajes" : "Ver historial de viajes y calificaciones"}
+          {showHistory ? "Ocultar historial y calificaciones" : "⭐ Calificar conductor y ver historial de viajes"}
         </button>
 
         {showHistory && (
@@ -1458,7 +1460,7 @@ export function PassengerView({
                     {(h.route_meters / 1000).toFixed(2)} km
                   </div>
                   <div style={{ color: "#334155" }}>
-                    Tu calificación: {h.my_rating ? `${h.my_rating.stars} ★` : "Pendiente"} · Del conductor:{" "}
+                    Tu calificación al conductor: {h.my_rating ? `${h.my_rating.stars} ★` : "Pendiente de calificar"} · Del conductor:{" "}
                     {h.received_rating ? `${h.received_rating.stars} ★` : "Sin calificar"}
                   </div>
                   {h.can_rate && (
