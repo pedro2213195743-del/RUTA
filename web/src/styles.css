@@ -117,3 +117,4 @@ html, body, #root { width: 100%; min-height: 100%; font-family: Inter, -apple-sy
   color: #065f46;
 }
 html, body { touch-action: manipulation; -webkit-tap-highlight-color: transparent; }
+html, body, #root { min-height: 100dvh; }
