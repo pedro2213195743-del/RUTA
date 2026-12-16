@@ -41,14 +41,26 @@ function decodeOsmPlaceId(placeId: string): OsmPlaceRef | null {
   return null;
 }
 
-async function nominatimSearch(origFetch: typeof fetch, query: string): Promise<any[]> {
+async function nominatimSearch(
+  origFetch: typeof fetch,
+  query: string,
+  center?: { latitude?: number; longitude?: number }
+): Promise<any[]> {
+  const hasCenter =
+    typeof center?.latitude === "number" &&
+    typeof center?.longitude === "number" &&
+    isValidMexicoCoordinate(center.latitude, center.longitude);
+  const viewbox = hasCenter
+    ? `${(center!.longitude! - 1.2).toFixed(2)},${(center!.latitude! + 1.0).toFixed(2)},${(center!.longitude! + 1.2).toFixed(2)},${(center!.latitude! - 1.0).toFixed(2)}`
+    : "-118.40,32.72,-86.70,14.53";
+
   const run = async (q: string) => {
     const qs = new URLSearchParams({
       format: "jsonv2",
       countrycodes: "mx",
       "accept-language": "es",
       limit: "6",
-      viewbox: "-98.95,19.85,-97.05,17.85",
+      viewbox,
       bounded: "0",
       q
     });
@@ -69,7 +81,7 @@ async function nominatimSearch(origFetch: typeof fetch, query: string): Promise<
       items = await run(`${parts[0]}, ${parts[parts.length - 1]}`);
     }
     if (!items.length && parts[0] && parts[0].length >= 3) {
-      items = await run(`${parts[0]}, Puebla`);
+      items = await run(`${parts[0]}, México`);
     }
   }
   return items.filter((it) => isValidMexicoCoordinate(Number(it?.lat), Number(it?.lon)));
@@ -95,7 +107,7 @@ export function installOpenMapsFallback(): void {
 
     if (urlStr.startsWith("https://places.googleapis.com/v1/places:autocomplete")) {
       const body = JSON.parse(String(init?.body || "{}"));
-      const items = await nominatimSearch(origFetch, String(body.input || ""));
+      const items = await nominatimSearch(origFetch, String(body.input || ""), body?.locationBias?.circle?.center);
       const suggestions = items.map((it) => {
         const lat = Number(it.lat);
         const lng = Number(it.lon);
@@ -119,7 +131,7 @@ export function installOpenMapsFallback(): void {
 
     if (urlStr.startsWith("https://places.googleapis.com/v1/places:searchText")) {
       const body = JSON.parse(String(init?.body || "{}"));
-      const items = await nominatimSearch(origFetch, String(body.textQuery || ""));
+      const items = await nominatimSearch(origFetch, String(body.textQuery || ""), body?.locationBias?.circle?.center);
       const places = items.map((it) => {
         const lat = Number(it.lat);
         const lng = Number(it.lon);
