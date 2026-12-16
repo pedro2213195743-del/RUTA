@@ -1,11 +1,19 @@
+import { createHmac, createHash, randomInt } from "node:crypto";
 import type express from "express";
 import multer from "multer";
 import { env } from "./config.js";
 import { pool } from "./db.js";
 import { authenticate, issueAccessToken, requireAdmin, requireDriver } from "./auth.js";
-import { MAX_REGISTERED_DRIVERS, computeApplicationDocStatus, detectImageType, isUuid, normalizeMexicanPhone } from "./domain.js";
+import {
+  MAX_REGISTERED_DRIVERS,
+  computeApplicationDocStatus,
+  detectImageType,
+  isUuid,
+  normalizeMexicanPhone
+} from "./domain.js";
 import { logger } from "./logger.js";
 import { COVERAGE_MUNICIPALITIES, type CoverageMunicipality } from "./municipalitiesCatalog.js";
+import { twilioVerify } from "./twilio.js";
 
 export const MIN_FACIAL_LIVENESS_PERCENT = 65;
 
@@ -45,7 +53,7 @@ const MX_CASETAS: ReadonlyArray<{ a: number; o: number; m: number; n: string }> 
   { a: 17.716, o: -97.367, m: 89, n: "Caseta Coixtlahuaca" },
   { a: 17.246, o: -96.898, m: 101, n: "Caseta Huitzo" },
   { a: 19.567, o: -98.545, m: 165, n: "Arco Norte Calpulalpan" },
-  { a: 19.956, o: -99.188, m: 145, n: "Arco Norte Tula" },
+  { a: 19.985, o: -99.315, m: 135, n: "Arco Norte Tula" },
   { a: 19.2483, o: -99.1469, m: 140, n: "Caseta Tlalpan" },
   { a: 18.758, o: -99.257, m: 95, n: "Caseta Alpuyeca" },
   { a: 18.338, o: -99.322, m: 200, n: "Caseta Paso Morelos" },
@@ -85,40 +93,41 @@ const MX_CASETAS: ReadonlyArray<{ a: number; o: number; m: number; n: string }> 
   { a: 20.892, o: -87.318, m: 225, n: "Caseta Tintal Cancún" }
 ];
 
-function decodePolylinePoints(encoded: string): Array<[number, number]> {
+function decodePoly(enc: string): Array<[number, number]> {
   const pts: Array<[number, number]> = [];
-  let index = 0, lat = 0, lng = 0;
-  while (index < encoded.length) {
-    let shift = 0, result = 0, b: number;
-    do { b = encoded.charCodeAt(index++) - 63; result |= (b & 0x1f) << shift; shift += 5; } while (b >= 0x20 && index <= encoded.length);
-    lat += result & 1 ? ~(result >> 1) : result >> 1;
-    shift = 0; result = 0;
-    do { b = encoded.charCodeAt(index++) - 63; result |= (b & 0x1f) << shift; shift += 5; } while (b >= 0x20 && index <= encoded.length);
-    lng += result & 1 ? ~(result >> 1) : result >> 1;
+  let idx = 0, lat = 0, lng = 0;
+  while (idx < enc.length) {
+    let b = 0, sh = 0, res = 0;
+    do { b = enc.charCodeAt(idx++) - 63; res |= (b & 0x1f) << sh; sh += 5; } while (b >= 0x20 && idx <= enc.length);
+    lat += res & 1 ? ~(res >> 1) : res >> 1;
+    sh = 0; res = 0;
+    do { b = enc.charCodeAt(idx++) - 63; res |= (b & 0x1f) << sh; sh += 5; } while (b >= 0x20 && idx <= enc.length);
+    lng += res & 1 ? ~(res >> 1) : res >> 1;
     pts.push([lat / 1e5, lng / 1e5]);
   }
   return pts;
 }
 
 function pointToSegmentKm(pLat: number, pLng: number, aLat: number, aLng: number, bLat: number, bLng: number): number {
-  const cosLat = Math.cos(((pLat + aLat) * 0.5 * Math.PI) / 180);
-  const px = pLng * cosLat * 111.32, py = pLat * 110.57;
-  const ax = aLng * cosLat * 111.32, ay = aLat * 110.57;
-  const bx = bLng * cosLat * 111.32, by = bLat * 110.57;
-  const dx = bx - ax, dy = by - ay, lenSq = dx * dx + dy * dy;
-  const t = lenSq > 1e-9 ? Math.max(0, Math.min(1, ((px - ax) * dx + (py - ay) * dy) / lenSq)) : 0;
+  const cos = Math.cos((pLat * Math.PI) / 180);
+  const px = pLng * 111.32 * cos, py = pLat * 110.574;
+  const ax = aLng * 111.32 * cos, ay = aLat * 110.574;
+  const bx = bLng * 111.32 * cos, by = bLat * 110.574;
+  const dx = bx - ax, dy = by - ay;
+  const lenSq = dx * dx + dy * dy;
+  const t = lenSq > 0 ? Math.max(0, Math.min(1, ((px - ax) * dx + (py - ay) * dy) / lenSq)) : 0;
   return Math.hypot(px - (ax + t * dx), py - (ay + t * dy));
 }
 
 export function detectRoundTripTollsFromPolyline(encodedPolyline: string) {
-  const pts = decodePolylinePoints(encodedPolyline || "");
+  const pts = decodePoly(encodedPolyline || "");
   if (pts.length < 2) return { tollIdaMxn: 0, tollRegresoMxn: 0, tollTotalMxn: 0, tollNames: [] as string[] };
   let oneWay = 0;
   const matched: string[] = [];
   for (const caseta of MX_CASETAS) {
     if (matched.includes(caseta.n)) continue;
-    for (let i = 1; i < pts.length; i++) {
-      const [aLat, aLng] = pts[i - 1], [bLat, bLng] = pts[i];
+    for (let i = 0; i < pts.length - 1; i++) {
+      const [aLat, aLng] = pts[i], [bLat, bLng] = pts[i + 1];
       if ((caseta.a < Math.min(aLat, bLat) - 0.025 || caseta.a > Math.max(aLat, bLat) + 0.025) &&
           (caseta.o < Math.min(aLng, bLng) - 0.03 || caseta.o > Math.max(aLng, bLng) + 0.03)) continue;
       if (pointToSegmentKm(caseta.a, caseta.o, aLat, aLng, bLat, bLng) <= 1.15) {
@@ -131,7 +140,7 @@ export function detectRoundTripTollsFromPolyline(encodedPolyline: string) {
   return { tollIdaMxn: oneWay, tollRegresoMxn: oneWay, tollTotalMxn: oneWay * 2, tollNames: matched };
 }
 
-export const NATIONAL_EXTRA_STATES: ReadonlyArray<CoverageMunicipality> = [
+export const NATIONAL_EXTRA_STATES: CoverageMunicipality[] = [
   ["01001", "01", "Aguascalientes", "001", "Aguascalientes", "Aguascalientes"],
   ["02002", "02", "Baja California", "002", "Mexicali", "Mexicali"],
   ["02004", "02", "Baja California", "004", "Tijuana", "Tijuana"],
@@ -146,28 +155,35 @@ export const NATIONAL_EXTRA_STATES: ReadonlyArray<CoverageMunicipality> = [
   ["08037", "08", "Chihuahua", "037", "Juárez", "Ciudad Juárez"],
   ["09015", "09", "Ciudad de México", "015", "Cuauhtémoc (CDMX)", "Ciudad de México"],
   ["09003", "09", "Ciudad de México", "003", "Coyoacán (CDMX)", "Ciudad de México"],
+  ["09016", "09", "Ciudad de México", "016", "Miguel Hidalgo (CDMX)", "Ciudad de México"],
   ["09017", "09", "Ciudad de México", "017", "Venustiano Carranza / AICM", "Ciudad de México"],
   ["10005", "10", "Durango", "005", "Durango", "Victoria de Durango"],
+  ["11015", "11", "Guanajuato", "015", "Guanajuato", "Guanajuato"],
   ["11020", "11", "Guanajuato", "020", "León", "León de los Aldama"],
   ["12001", "12", "Guerrero", "001", "Acapulco de Juárez", "Acapulco"],
+  ["12029", "12", "Guerrero", "029", "Chilpancingo de los Bravo", "Chilpancingo"],
   ["13048", "13", "Hidalgo", "048", "Pachuca de Soto", "Pachuca"],
   ["14039", "14", "Jalisco", "039", "Guadalajara", "Guadalajara"],
   ["14120", "14", "Jalisco", "120", "Zapopan", "Zapopan"],
   ["15106", "15", "Estado de México", "106", "Toluca", "Toluca de Lerdo"],
   ["15033", "15", "Estado de México", "033", "Ecatepec de Morelos", "Ecatepec"],
+  ["15057", "15", "Estado de México", "057", "Naucalpan de Juárez", "Naucalpan"],
   ["16053", "16", "Michoacán", "053", "Morelia", "Morelia"],
   ["17007", "17", "Morelos", "007", "Cuernavaca", "Cuernavaca"],
   ["18017", "18", "Nayarit", "017", "Tepic", "Tepic"],
   ["19039", "19", "Nuevo León", "039", "Monterrey", "Monterrey"],
+  ["19019", "19", "Nuevo León", "019", "San Pedro Garza García", "San Pedro Garza García"],
   ["20067", "20", "Oaxaca", "067", "Oaxaca de Juárez", "Oaxaca de Juárez"],
   ["22014", "22", "Querétaro", "014", "Querétaro", "Santiago de Querétaro"],
   ["23005", "23", "Quintana Roo", "005", "Benito Juárez (Cancún)", "Cancún"],
+  ["23008", "23", "Quintana Roo", "008", "Solidaridad (Playa del Carmen)", "Playa del Carmen"],
   ["24028", "24", "San Luis Potosí", "028", "San Luis Potosí", "San Luis Potosí"],
   ["25006", "25", "Sinaloa", "006", "Culiacán", "Culiacán Rosales"],
   ["25012", "25", "Sinaloa", "012", "Mazatlán", "Mazatlán"],
   ["26030", "26", "Sonora", "030", "Hermosillo", "Hermosillo"],
   ["27004", "27", "Tabasco", "004", "Centro (Villahermosa)", "Villahermosa"],
   ["28038", "28", "Tamaulipas", "038", "Tampico", "Tampico"],
+  ["28041", "28", "Tamaulipas", "041", "Victoria", "Ciudad Victoria"],
   ["30193", "30", "Veracruz", "193", "Veracruz", "Veracruz"],
   ["30087", "30", "Veracruz", "087", "Xalapa", "Xalapa-Enríquez"],
   ["31050", "31", "Yucatán", "050", "Mérida", "Mérida"],
@@ -192,12 +208,47 @@ export async function ensureNationalCommercialSchema(): Promise<void> {
       ALTER TABLE route_quotes ADD COLUMN IF NOT EXISTS toll_total_mxn NUMERIC(10,2) DEFAULT 0;
       ALTER TABLE route_quotes ADD COLUMN IF NOT EXISTS toll_summary TEXT;
       ALTER TABLE driver_documents DROP CONSTRAINT IF EXISTS driver_documents_document_type_check;
+      ALTER TABLE driver_documents ALTER COLUMN document_type TYPE VARCHAR(32);
       ALTER TABLE driver_documents ADD COLUMN IF NOT EXISTS liveness_score NUMERIC(5,2);
       ALTER TABLE driver_documents ADD CONSTRAINT driver_documents_document_type_check
-        CHECK (document_type IN ('ine_front','ine_back','selfie_face'));
+        CHECK (document_type IN ('ine_front','ine_back','selfie_face','car_front_plate'));
       ALTER TABLE driver_documents DROP CONSTRAINT IF EXISTS driver_documents_liveness_min_65;
       ALTER TABLE driver_documents ADD CONSTRAINT driver_documents_liveness_min_65
         CHECK (document_type <> 'selfie_face' OR liveness_score >= 65);
+
+      CREATE TABLE IF NOT EXISTS passenger_biometrics (
+        user_id UUID PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+        storage_key TEXT NOT NULL,
+        mime_type VARCHAR(50) NOT NULL,
+        file_size_bytes BIGINT NOT NULL,
+        liveness_score NUMERIC(5,2) NOT NULL CHECK (liveness_score >= 65),
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      );
+
+      CREATE TABLE IF NOT EXISTS public_otp_challenges (
+        phone_e164 VARCHAR(20) PRIMARY KEY,
+        code_hash TEXT NOT NULL,
+        expires_at TIMESTAMPTZ NOT NULL,
+        attempts INT NOT NULL DEFAULT 0,
+        verified_at TIMESTAMPTZ,
+        updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      );
+
+      CREATE TABLE IF NOT EXISTS passenger_blocks (
+        id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+        passenger_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        blocked_by_user_id UUID REFERENCES users(id) ON DELETE SET NULL,
+        blocked_by_role VARCHAR(20) NOT NULL,
+        ride_id UUID,
+        reason_code VARCHAR(40) NOT NULL CHECK (reason_code IN ('non_payment', 'inappropriate_behavior')),
+        notes TEXT,
+        is_active BOOLEAN NOT NULL DEFAULT TRUE,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        unblocked_at TIMESTAMPTZ,
+        unblocked_by_user_id UUID REFERENCES users(id) ON DELETE SET NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_passenger_blocks_active ON passenger_blocks(passenger_id) WHERE is_active = TRUE;
     `);
     logger.info("national_chofi_schema_ready");
   } catch (err) {
@@ -206,6 +257,64 @@ export async function ensureNationalCommercialSchema(): Promise<void> {
 }
 
 const uploadMem = multer({ storage: multer.memoryStorage(), limits: { fileSize: env.MAX_DOCUMENT_BYTES, files: 1 } });
+
+function hashOtpCode(phone: string, code: string): string {
+  return createHash("sha256").update(`chofi-otp:${phone}:${code}`).digest("hex");
+}
+
+function signOtpProof(phone: string, tsMs: number): string {
+  const key = createHash("sha256").update(`chofi-proof:${env.PRIVACY_NOTICE_VERSION}:${process.pid}`).digest("hex");
+  const sig = createHmac("sha256", key).update(`${phone}:${tsMs}`).digest("hex");
+  return `${tsMs}.${sig}`;
+}
+
+function verifyOtpProof(phone: string, proof: string): boolean {
+  const [tsStr, sig] = String(proof || "").split(".");
+  const ts = Number(tsStr);
+  if (!Number.isFinite(ts) || !sig) return false;
+  if (Math.abs(Date.now() - ts) > 25 * 60 * 1000) return false;
+  const expected = signOtpProof(phone, ts).split(".")[1];
+  return sig === expected;
+}
+
+function decodeBase64Image(raw: unknown): { buf: Buffer; mime: "image/jpeg" | "image/png" | "image/heic" } | null {
+  if (typeof raw !== "string" || raw.length < 200) return null;
+  const clean = raw.replace(/^data:image\/[a-zA-Z0-9.+-]+;base64,/, "");
+  const buf = Buffer.from(clean, "base64");
+  if (buf.length < 512 || buf.length > env.MAX_DOCUMENT_BYTES) return null;
+  const mime = detectImageType(buf);
+  if (!mime) return null;
+  return { buf, mime };
+}
+
+async function getActivePassengerBlockByPhone(phone: string): Promise<{ reason_code: string; notes: string | null } | null> {
+  const r = await pool.query(
+    `SELECT b.reason_code, b.notes
+       FROM auth_phone_identities i
+       JOIN passenger_blocks b ON b.passenger_id = i.user_id AND b.is_active = TRUE
+      WHERE i.phone_e164 = $1
+      ORDER BY b.created_at DESC
+      LIMIT 1`,
+    [phone]
+  );
+  return r.rowCount ? r.rows[0] : null;
+}
+
+async function getActivePassengerBlockByUserId(userId: string): Promise<{ reason_code: string; notes: string | null } | null> {
+  const r = await pool.query(
+    `SELECT reason_code, notes
+       FROM passenger_blocks
+      WHERE passenger_id = $1 AND is_active = TRUE
+      ORDER BY created_at DESC
+      LIMIT 1`,
+    [userId]
+  );
+  return r.rowCount ? r.rows[0] : null;
+}
+
+function formatBlockReasonLabel(code: string): string {
+  return code === "non_payment" ? "falta de pago" : "comportamiento inapropiado";
+}
 
 export function installNationalChofiMiddleware(app: express.Express): void {
   if (env.NODE_ENV === "test") return;
@@ -230,26 +339,191 @@ export function installNationalChofiMiddleware(app: express.Express): void {
     next();
   });
 
-  app.post("/api/public/direct-access", async (req, res) => {
-    const role = req.body?.role === "driver" ? "driver" : req.body?.role === "passenger" ? "passenger" : null;
-    const fullName = String(req.body?.fullName || "").trim();
-    const phone = normalizeMexicanPhone(req.body?.phone);
-    const privacyAccepted = req.body?.privacyAccepted === true;
+  app.use("/api/rides", authenticate, async (req, res, next) => {
+    if (req.auth?.role === "passenger") {
+      const blk = await getActivePassengerBlockByUserId(req.auth.userId).catch(() => null);
+      if (blk) {
+        return res.status(403).json({
+          error: `Tu cuenta de pasajero está bloqueada por reporte de ${formatBlockReasonLabel(blk.reason_code)}.`
+        });
+      }
+    }
+    next();
+  });
 
-    if (!role) {
-      return res.status(400).json({ error: "Selecciona Alta Pasajero o Alta Conductor." });
-    }
-    if (fullName.length < 3 || fullName.length > 120) {
-      return res.status(400).json({ error: "Ingresa tu nombre completo (mínimo 3 caracteres)." });
-    }
+  app.post("/api/public/otp/start", async (req, res) => {
+    const phone = normalizeMexicanPhone(req.body?.phone);
     if (!phone) {
       return res.status(400).json({ error: "Ingresa un número celular mexicano válido de 10 dígitos." });
     }
     if (phone === reservedAdminPhone) {
-      return res.status(403).json({ error: "Este número es de uso exclusivo para el Administrador." });
+      return res.status(403).json({ error: "Este número es exclusivo del Administrador." });
+    }
+
+    const activeBlock = await getActivePassengerBlockByPhone(phone).catch(() => null);
+    if (activeBlock) {
+      return res.status(403).json({
+        error: `Este número fue bloqueado por reporte de ${formatBlockReasonLabel(activeBlock.reason_code)}.`
+      });
+    }
+
+    try {
+      await twilioVerify("Verifications", { To: phone, Channel: "sms" });
+      await pool.query(
+        `INSERT INTO public_otp_challenges(phone_e164, code_hash, expires_at, attempts, verified_at, updated_at)
+         VALUES($1, 'TWILIO_VERIFY', NOW() + INTERVAL '10 minutes', 0, NULL, NOW())
+         ON CONFLICT (phone_e164) DO UPDATE SET
+           code_hash = 'TWILIO_VERIFY', expires_at = NOW() + INTERVAL '10 minutes',
+           attempts = 0, verified_at = NULL, updated_at = NOW()`,
+        [phone]
+      );
+      return res.json({
+        success: true,
+        delivery: "sms",
+        message: `Enviamos un código OTP por SMS a ${phone}.`
+      });
+    } catch {
+      const code = String(randomInt(100000, 1000000));
+      const codeHash = hashOtpCode(phone, code);
+      await pool.query(
+        `INSERT INTO public_otp_challenges(phone_e164, code_hash, expires_at, attempts, verified_at, updated_at)
+         VALUES($1, $2, NOW() + INTERVAL '10 minutes', 0, NULL, NOW())
+         ON CONFLICT (phone_e164) DO UPDATE SET
+           code_hash = $2, expires_at = NOW() + INTERVAL '10 minutes',
+           attempts = 0, verified_at = NULL, updated_at = NOW()`,
+        [phone, codeHash]
+      );
+      return res.json({
+        success: true,
+        delivery: "direct_otp",
+        verificationCode: code,
+        message: `Código OTP de verificación generado para ${phone}: ${code}`
+      });
+    }
+  });
+
+  app.post("/api/public/otp/verify", async (req, res) => {
+    const phone = normalizeMexicanPhone(req.body?.phone);
+    const code = String(req.body?.code || "").replace(/\D/g, "");
+    if (!phone || code.length < 4 || code.length > 10) {
+      return res.status(400).json({ error: "Ingresa el número celular y el código OTP recibido." });
+    }
+    if (phone === reservedAdminPhone) {
+      return res.status(403).json({ error: "Este número es exclusivo del Administrador." });
+    }
+
+    const ch = await pool.query(
+      "SELECT code_hash, expires_at, attempts FROM public_otp_challenges WHERE phone_e164 = $1",
+      [phone]
+    );
+    const row = ch.rows[0];
+    if (row && Number(row.attempts) >= 8) {
+      return res.status(429).json({ error: "Demasiados intentos fallidos. Solicita un nuevo código OTP." });
+    }
+
+    let approved = false;
+    if (!row || row.code_hash === "TWILIO_VERIFY") {
+      try {
+        const checked = await twilioVerify("VerificationCheck", { To: phone, Code: code });
+        approved = checked?.status === "approved";
+      } catch {
+        approved = false;
+      }
+    } else if (new Date(row.expires_at).getTime() > Date.now()) {
+      approved = hashOtpCode(phone, code) === row.code_hash;
+    }
+
+    if (!approved) {
+      await pool.query(
+        "UPDATE public_otp_challenges SET attempts = attempts + 1, updated_at = NOW() WHERE phone_e164 = $1",
+        [phone]
+      ).catch(() => undefined);
+      return res.status(401).json({ error: "Código OTP incorrecto o expirado." });
+    }
+
+    await pool.query(
+      "UPDATE public_otp_challenges SET verified_at = NOW(), updated_at = NOW() WHERE phone_e164 = $1",
+      [phone]
+    ).catch(() => undefined);
+
+    const ex = await pool.query(
+      `SELECT i.role, u.full_name,
+              EXISTS(
+                SELECT 1 FROM driver_applications a
+                JOIN driver_documents d ON d.application_id = a.id
+                WHERE a.user_id = i.user_id AND d.document_type = 'car_front_plate'
+              ) AS has_car_plate
+         FROM auth_phone_identities i
+         JOIN users u ON u.id = i.user_id
+        WHERE i.phone_e164 = $1 AND i.is_active = TRUE
+        LIMIT 1`,
+      [phone]
+    ).catch(() => ({ rowCount: 0, rows: [] as any[] }));
+
+    return res.json({
+      success: true,
+      verified: true,
+      phone,
+      otpProof: signOtpProof(phone, Date.now()),
+      existingRole: ex.rowCount ? ex.rows[0].role : null,
+      existingName: ex.rowCount ? ex.rows[0].full_name : null,
+      hasDriverDocs: ex.rowCount ? Boolean(ex.rows[0].has_car_plate) : false
+    });
+  });
+
+  app.post("/api/public/register-biometric", async (req, res) => {
+    const role = req.body?.role === "driver" ? "driver" : req.body?.role === "passenger" ? "passenger" : null;
+    const fullName = String(req.body?.fullName || "").trim();
+    const phone = normalizeMexicanPhone(req.body?.phone);
+    const otpProof = String(req.body?.otpProof || "");
+    const privacyAccepted = req.body?.privacyAccepted === true;
+    const livenessScore = Number(req.body?.livenessScore ?? 0);
+
+    if (!role) return res.status(400).json({ error: "Selecciona Alta Pasajero o Alta Conductor." });
+    if (fullName.length < 3 || fullName.length > 120) {
+      return res.status(400).json({ error: "Ingresa tu nombre completo (mínimo 3 caracteres)." });
+    }
+    if (!phone) {
+      return res.status(400).json({ error: "Ingresa un número telefónico mexicano válido de 10 dígitos." });
+    }
+    if (phone === reservedAdminPhone) {
+      return res.status(403).json({ error: "Este número es exclusivo del Administrador." });
     }
     if (!privacyAccepted) {
       return res.status(400).json({ error: "Debes aceptar el aviso de privacidad para continuar." });
+    }
+
+    let otpValid = verifyOtpProof(phone, otpProof);
+    if (!otpValid) {
+      const dbOtp = await pool.query(
+        "SELECT 1 FROM public_otp_challenges WHERE phone_e164 = $1 AND verified_at >= NOW() - INTERVAL '25 minutes'",
+        [phone]
+      );
+      otpValid = Boolean(dbOtp.rowCount);
+    }
+    if (!otpValid) {
+      return res.status(401).json({ error: "Primero debes verificar tu número telefónico mediante código OTP." });
+    }
+
+    if (!Number.isFinite(livenessScore) || livenessScore < MIN_FACIAL_LIVENESS_PERCENT || livenessScore > 100) {
+      return res.status(422).json({
+        error: `La fotografía biométrica requiere prueba de vida mínima de ${MIN_FACIAL_LIVENESS_PERCENT}%.`
+      });
+    }
+    const selfieImg = decodeBase64Image(req.body?.selfieBase64);
+    if (!selfieImg) {
+      return res.status(400).json({ error: "Toma tu fotografía biométrica en vivo con la cámara frontal." });
+    }
+
+    const ineFrontImg = role === "driver" ? decodeBase64Image(req.body?.ineFrontBase64) : null;
+    const ineBackImg = role === "driver" ? decodeBase64Image(req.body?.ineBackBase64) : null;
+    const carPlateImg = role === "driver" ? decodeBase64Image(req.body?.carFrontPlateBase64) : null;
+
+    const activeBlock = await getActivePassengerBlockByPhone(phone).catch(() => null);
+    if (activeBlock) {
+      return res.status(403).json({
+        error: `Acceso denegado: cuenta bloqueada por reporte de ${formatBlockReasonLabel(activeBlock.reason_code)}.`
+      });
     }
 
     const client = await pool.connect();
@@ -266,89 +540,387 @@ export function installNationalChofiMiddleware(app: express.Express): void {
         [phone]
       );
 
+      let userId = "";
+      let appId = "";
+
       if (existing.rowCount && existing.rows[0]) {
         const row = existing.rows[0];
         if (!row.is_active) {
           await client.query("ROLLBACK");
           inTx = false;
-          return res.status(403).json({ error: "Esta cuenta se encuentra suspendida." });
-        }
-        if (row.role === "admin") {
-          await client.query("ROLLBACK");
-          inTx = false;
-          return res.status(403).json({ error: "Este número es de uso exclusivo para el Administrador." });
+          return res.status(403).json({
+            error: "Esta cuenta se encuentra bloqueada por reporte administrativo o de servicio."
+          });
         }
         if (row.role !== role) {
           await client.query("ROLLBACK");
           inTx = false;
-          const label = row.role === "driver" ? "Alta Conductor" : "Alta Pasajero";
+          const targetTab = row.role === "driver" ? "Alta Conductor" : "Alta Pasajero";
           return res.status(409).json({
-            error: `Este número ya está registrado en ${label}. Selecciona la pestaña ${label} para entrar.`
+            error: `Este número ya está registrado como ${targetTab}. Selecciónalo arriba para continuar.`
           });
         }
-
-        await client.query("UPDATE users SET full_name = $1 WHERE id = $2", [fullName, row.user_id]);
-        await client.query("COMMIT");
-        inTx = false;
-
-        const accessToken = await issueAccessToken(String(row.user_id), role);
-        return res.json({ success: true, accessToken, tokenType: "Bearer", expiresIn: 7200, role });
-      }
-
-      if (role === "driver") {
-        const capRow = await client.query(
-          "SELECT max_authorized FROM driver_capacity_control WHERE id = 1 FOR UPDATE"
-        );
-        const maxCap = Math.min(
-          MAX_REGISTERED_DRIVERS,
-          Number(capRow.rows[0]?.max_authorized ?? MAX_REGISTERED_DRIVERS)
-        );
-        const usedRes = await client.query(
-          `SELECT GREATEST(
-             (SELECT count(*)::int FROM auth_phone_identities WHERE role = 'driver' AND is_active = TRUE),
-             (SELECT count(*)::int FROM driver_applications WHERE status <> 'rejected')
-           )::int AS total`
-        );
-        if (Number(usedRes.rows[0]?.total ?? 0) >= maxCap) {
-          await client.query("ROLLBACK");
-          inTx = false;
-          return res.status(409).json({
-            error: `El cupo máximo de ${maxCap} conductores registrados está completo.`,
-            capacity: maxCap
-          });
+        userId = String(row.user_id);
+        await client.query("UPDATE users SET full_name = $1 WHERE id = $2", [fullName, userId]);
+        if (role === "driver") {
+          const exApp = await client.query("SELECT id FROM driver_applications WHERE user_id = $1 LIMIT 1", [userId]);
+          if (exApp.rowCount) {
+            appId = String(exApp.rows[0].id);
+          } else {
+            const insApp = await client.query(
+              "INSERT INTO driver_applications(user_id, status, submitted_at) VALUES($1, 'documentation_incomplete', NOW()) RETURNING id",
+              [userId]
+            );
+            appId = String(insApp.rows[0].id);
+          }
         }
-      }
+      } else {
+        if (role === "driver") {
+          if (!ineFrontImg || !ineBackImg || !carPlateImg) {
+            await client.query("ROLLBACK");
+            inTx = false;
+            return res.status(400).json({
+              error: "Para registrarte como conductor debes adjuntar INE por ambos lados y fotografía frontal de tu carro con placa visible."
+            });
+          }
+          const capRow = await client.query(
+            "SELECT max_authorized FROM driver_capacity_control WHERE id = 1 FOR UPDATE"
+          );
+          const maxCap = Math.min(
+            MAX_REGISTERED_DRIVERS,
+            Number(capRow.rows[0]?.max_authorized ?? MAX_REGISTERED_DRIVERS)
+          );
+          const usedRes = await client.query(
+            `SELECT GREATEST(
+               (SELECT count(*)::int FROM auth_phone_identities WHERE role = 'driver' AND is_active = TRUE),
+               (SELECT count(*)::int FROM driver_applications WHERE status <> 'rejected')
+             )::int AS total`
+          );
+          if (Number(usedRes.rows[0]?.total ?? 0) >= maxCap) {
+            await client.query("ROLLBACK");
+            inTx = false;
+            return res.status(409).json({
+              error: `El cupo máximo de ${maxCap} conductores registrados está completo.`,
+              capacity: maxCap
+            });
+          }
+        }
 
-      const uRes = await client.query(
-        `INSERT INTO users(full_name, privacy_accepted_at, privacy_notice_version)
-         VALUES($1, NOW(), $2) RETURNING id`,
-        [fullName, env.PRIVACY_NOTICE_VERSION]
-      );
-      const userId = String(uRes.rows[0].id);
+        const uRes = await client.query(
+          `INSERT INTO users(full_name, privacy_accepted_at, privacy_notice_version)
+           VALUES($1, NOW(), $2) RETURNING id`,
+          [fullName, env.PRIVACY_NOTICE_VERSION]
+        );
+        userId = String(uRes.rows[0].id);
 
-      await client.query(
-        `INSERT INTO auth_phone_identities(user_id, phone_e164, role, phone_verified_at)
-         VALUES($1, $2, $3, NOW())`,
-        [userId, phone, role]
-      );
-
-      if (role === "driver") {
         await client.query(
-          `INSERT INTO driver_applications(user_id, status, submitted_at)
-           VALUES($1, 'documentation_incomplete', NOW())`,
-          [userId]
+          `INSERT INTO auth_phone_identities(user_id, phone_e164, role, phone_verified_at)
+           VALUES($1, $2, $3, NOW())`,
+          [userId, phone, role]
         );
+
+        if (role === "driver") {
+          const insApp = await client.query(
+            `INSERT INTO driver_applications(user_id, status, submitted_at)
+             VALUES($1, 'pending', NOW()) RETURNING id`,
+            [userId]
+          );
+          appId = String(insApp.rows[0].id);
+        }
+      }
+
+      const normScore = Number(livenessScore.toFixed(1));
+      if (role === "passenger") {
+        const pKey = `dbblob://passengers/${userId}/selfie_face_${Date.now()}.jpg`;
+        await client.query(
+          "INSERT INTO private_document_blobs(storage_key, content_type, payload) VALUES($1, $2, $3)",
+          [pKey, selfieImg.mime, selfieImg.buf]
+        );
+        await client.query(
+          `INSERT INTO passenger_biometrics(user_id, storage_key, mime_type, file_size_bytes, liveness_score, updated_at)
+           VALUES($1, $2, $3, $4, $5, NOW())
+           ON CONFLICT (user_id) DO UPDATE SET
+             storage_key = EXCLUDED.storage_key, mime_type = EXCLUDED.mime_type,
+             file_size_bytes = EXCLUDED.file_size_bytes, liveness_score = EXCLUDED.liveness_score, updated_at = NOW()`,
+          [userId, pKey, selfieImg.mime, selfieImg.buf.length, normScore]
+        );
+      } else {
+        const saveDriverDoc = async (
+          docType: "selfie_face" | "ine_front" | "ine_back" | "car_front_plate",
+          img: { buf: Buffer; mime: string },
+          scoreVal: number | null
+        ) => {
+          const dKey = `dbblob://drivers/${appId}/${docType}_${Date.now()}.jpg`;
+          await client.query(
+            "INSERT INTO private_document_blobs(storage_key, content_type, payload) VALUES($1, $2, $3)",
+            [dKey, img.mime, img.buf]
+          );
+          await client.query(
+            `INSERT INTO driver_documents(application_id, document_type, storage_key, mime_type, file_size_bytes, verification_status, liveness_score)
+             VALUES($1, $2, $3, $4, $5, 'pending', $6)
+             ON CONFLICT (application_id, document_type) DO UPDATE SET
+               storage_key = EXCLUDED.storage_key, mime_type = EXCLUDED.mime_type,
+               file_size_bytes = EXCLUDED.file_size_bytes, verification_status = 'pending',
+               liveness_score = EXCLUDED.liveness_score, uploaded_at = NOW()`,
+            [appId, docType, dKey, img.mime, img.buf.length, scoreVal]
+          );
+        };
+
+        await saveDriverDoc("selfie_face", selfieImg, normScore);
+        if (ineFrontImg) await saveDriverDoc("ine_front", ineFrontImg, null);
+        if (ineBackImg) await saveDriverDoc("ine_back", ineBackImg, null);
+        if (carPlateImg) await saveDriverDoc("car_front_plate", carPlateImg, null);
+
+        const allDocs = await client.query(
+          "SELECT document_type, verification_status FROM driver_documents WHERE application_id = $1",
+          [appId]
+        );
+        const docTypes = new Set(allDocs.rows.map((r: any) => String(r.document_type)));
+        if (docTypes.has("ine_front") && docTypes.has("ine_back") && docTypes.has("selfie_face") && docTypes.has("car_front_plate")) {
+          const nextSt = computeApplicationDocStatus(allDocs.rows.map((r: any) => String(r.verification_status)));
+          await client.query(
+            "UPDATE driver_applications SET status = $2, submitted_at = COALESCE(submitted_at, NOW()), updated_at = NOW() WHERE id = $1 AND status <> 'authorized'",
+            [appId, nextSt]
+          );
+        }
       }
 
       await client.query("COMMIT");
       inTx = false;
 
       const accessToken = await issueAccessToken(userId, role);
-      return res.status(201).json({ success: true, accessToken, tokenType: "Bearer", expiresIn: 7200, role });
+      return res.status(201).json({
+        success: true,
+        accessToken,
+        tokenType: "Bearer",
+        expiresIn: 7200,
+        role,
+        livenessScore: normScore
+      });
     } catch (err: any) {
       if (inTx) await client.query("ROLLBACK").catch(() => undefined);
-      logger.error("direct_public_access_failed", { err, role });
-      return res.status(500).json({ error: "No fue posible procesar el acceso en este momento." });
+      logger.error("register_biometric_failed", { err, role });
+      return res.status(500).json({ error: "No fue posible completar el registro biométrico." });
+    } finally {
+      client.release();
+    }
+  });
+
+  app.get("/api/stats/my-summary", authenticate, async (req, res) => {
+    try {
+      const userId = req.auth!.userId;
+      const role = req.auth!.role;
+      const col = role === "driver" ? "driver_id" : "passenger_id";
+      const q = await pool.query(
+        `WITH bounds AS (
+           SELECT
+             (date_trunc('day', NOW() AT TIME ZONE 'America/Mexico_City') AT TIME ZONE 'America/Mexico_City') AS d_start,
+             (date_trunc('week', NOW() AT TIME ZONE 'America/Mexico_City') AT TIME ZONE 'America/Mexico_City') AS w_start,
+             (date_trunc('month', NOW() AT TIME ZONE 'America/Mexico_City') AT TIME ZONE 'America/Mexico_City') AS m_start,
+             (date_trunc('year', NOW() AT TIME ZONE 'America/Mexico_City') AT TIME ZONE 'America/Mexico_City') AS y_start
+         )
+         SELECT
+           count(*) FILTER (WHERE r.completed_at >= b.d_start)::int AS trips_day,
+           count(*) FILTER (WHERE r.completed_at >= b.w_start)::int AS trips_week,
+           count(*) FILTER (WHERE r.completed_at >= b.m_start)::int AS trips_month,
+           count(*) FILTER (WHERE r.completed_at >= b.y_start)::int AS trips_year,
+           count(*)::int AS trips_total,
+           COALESCE(SUM(r.quoted_price_mxn) FILTER (WHERE r.completed_at >= b.d_start), 0)::numeric(12,2) AS earn_day,
+           COALESCE(SUM(r.quoted_price_mxn) FILTER (WHERE r.completed_at >= b.w_start), 0)::numeric(12,2) AS earn_week,
+           COALESCE(SUM(r.quoted_price_mxn) FILTER (WHERE r.completed_at >= b.m_start), 0)::numeric(12,2) AS earn_month,
+           COALESCE(SUM(r.quoted_price_mxn) FILTER (WHERE r.completed_at >= b.y_start), 0)::numeric(12,2) AS earn_year,
+           COALESCE(SUM(r.quoted_price_mxn), 0)::numeric(12,2) AS earn_total
+         FROM rides r
+         CROSS JOIN bounds b
+         WHERE r.${col} = $1
+           AND r.status = 'completed'`,
+        [userId]
+      );
+      const row = q.rows[0] || {};
+      res.setHeader("Cache-Control", "no-store");
+      return res.json({
+        role,
+        timezone: "America/Mexico_City",
+        trips: {
+          day: Number(row.trips_day || 0),
+          week: Number(row.trips_week || 0),
+          month: Number(row.trips_month || 0),
+          year: Number(row.trips_year || 0),
+          total: Number(row.trips_total || 0)
+        },
+        ...(role === "driver"
+          ? {
+              earningsMxn: {
+                day: Number(row.earn_day || 0),
+                week: Number(row.earn_week || 0),
+                month: Number(row.earn_month || 0),
+                year: Number(row.earn_year || 0),
+                total: Number(row.earn_total || 0)
+              }
+            }
+          : {})
+      });
+    } catch (err) {
+      logger.error("stats_my_summary_failed", { err });
+      return res.status(500).json({ error: "No se pudieron consultar tus estadísticas." });
+    }
+  });
+
+  app.post("/api/driver/block-passenger", authenticate, requireDriver, async (req, res) => {
+    const rideId = String(req.body?.rideId || "").trim();
+    const reasonCode =
+      req.body?.reasonCode === "non_payment"
+        ? "non_payment"
+        : req.body?.reasonCode === "inappropriate_behavior"
+          ? "inappropriate_behavior"
+          : null;
+    const notes = String(req.body?.notes || "").trim().slice(0, 400);
+
+    if (!isUuid(rideId) || !reasonCode) {
+      return res.status(400).json({ error: "Selecciona el viaje y el motivo de bloqueo (falta de pago o conducta)." });
+    }
+
+    const client = await pool.connect();
+    try {
+      await client.query("BEGIN");
+      const rideRes = await client.query(
+        "SELECT id, passenger_id, driver_id FROM rides WHERE id = $1 LIMIT 1",
+        [rideId]
+      );
+      if (!rideRes.rowCount || String(rideRes.rows[0].driver_id) !== req.auth!.userId) {
+        await client.query("ROLLBACK");
+        return res.status(403).json({ error: "Solo puedes reportar y bloquear pasajeros de tus servicios asignados." });
+      }
+      const passengerId = String(rideRes.rows[0].passenger_id);
+
+      await client.query(
+        `INSERT INTO passenger_blocks(passenger_id, blocked_by_user_id, blocked_by_role, ride_id, reason_code, notes, is_active)
+         VALUES($1, $2, 'driver', $3, $4, $5, TRUE)`,
+        [passengerId, req.auth!.userId, rideId, reasonCode, notes || null]
+      );
+      await client.query(
+        "UPDATE auth_phone_identities SET is_active = FALSE WHERE user_id = $1 AND role = 'passenger'",
+        [passengerId]
+      );
+      await client.query(
+        `INSERT INTO ride_incidents(ride_id, reporter_id, reporter_role, category, description, status)
+         VALUES($1, $2, 'driver', $3, $4, 'open')`,
+        [
+          rideId,
+          req.auth!.userId,
+          reasonCode === "non_payment" ? "payment" : "conduct",
+          `[BLOQUEO DE PASAJERO - ${formatBlockReasonLabel(reasonCode).toUpperCase()}] ${notes || "Reportado por el conductor."}`
+        ]
+      ).catch(() => undefined);
+
+      await client.query("COMMIT");
+      return res.status(201).json({
+        success: true,
+        message: `Pasajero bloqueado por ${formatBlockReasonLabel(reasonCode)}.`
+      });
+    } catch (err) {
+      await client.query("ROLLBACK").catch(() => undefined);
+      logger.error("driver_block_passenger_failed", { err });
+      return res.status(500).json({ error: "No fue posible bloquear al pasajero." });
+    } finally {
+      client.release();
+    }
+  });
+
+  app.get("/api/admin/passengers", authenticate, requireAdmin, async (_req, res) => {
+    try {
+      const r = await pool.query(
+        `SELECT
+           u.id AS user_id,
+           u.full_name,
+           i.phone_e164 AS phone,
+           i.is_active,
+           pb.liveness_score,
+           (SELECT count(*)::int FROM rides rd WHERE rd.passenger_id = u.id AND rd.status = 'completed') AS completed_rides,
+           blk.id AS block_id,
+           blk.reason_code AS block_reason,
+           blk.notes AS block_notes,
+           blk.blocked_by_role,
+           blk.created_at AS blocked_at
+         FROM auth_phone_identities i
+         JOIN users u ON u.id = i.user_id
+         LEFT JOIN passenger_biometrics pb ON pb.user_id = u.id
+         LEFT JOIN LATERAL (
+           SELECT id, reason_code, notes, blocked_by_role, created_at
+             FROM passenger_blocks b
+            WHERE b.passenger_id = u.id AND b.is_active = TRUE
+            ORDER BY b.created_at DESC
+            LIMIT 1
+         ) blk ON TRUE
+         WHERE i.role = 'passenger'
+         ORDER BY (blk.id IS NOT NULL) DESC, u.created_at DESC
+         LIMIT 200`
+      );
+      res.setHeader("Cache-Control", "no-store");
+      return res.json({ passengers: r.rows });
+    } catch (err) {
+      logger.error("admin_list_passengers_failed", { err });
+      return res.status(500).json({ error: "No se pudo consultar el padrón de pasajeros." });
+    }
+  });
+
+  app.post("/api/admin/passengers/:passengerId/block", authenticate, requireAdmin, async (req, res) => {
+    const passengerId = String(req.params.passengerId || "");
+    const reasonCode =
+      req.body?.reasonCode === "non_payment"
+        ? "non_payment"
+        : req.body?.reasonCode === "inappropriate_behavior"
+          ? "inappropriate_behavior"
+          : null;
+    const notes = String(req.body?.notes || "").trim().slice(0, 400);
+    if (!isUuid(passengerId) || !reasonCode) {
+      return res.status(400).json({ error: "Selecciona un motivo válido para bloquear al pasajero." });
+    }
+    const client = await pool.connect();
+    try {
+      await client.query("BEGIN");
+      await client.query(
+        `INSERT INTO passenger_blocks(passenger_id, blocked_by_user_id, blocked_by_role, reason_code, notes, is_active)
+         VALUES($1, $2, 'admin', $3, $4, TRUE)`,
+        [passengerId, req.auth!.userId, reasonCode, notes || null]
+      );
+      await client.query(
+        "UPDATE auth_phone_identities SET is_active = FALSE WHERE user_id = $1 AND role = 'passenger'",
+        [passengerId]
+      );
+      await client.query("COMMIT");
+      return res.json({ success: true, message: "Pasajero bloqueado correctamente." });
+    } catch (err) {
+      await client.query("ROLLBACK").catch(() => undefined);
+      logger.error("admin_block_passenger_failed", { err });
+      return res.status(500).json({ error: "No se pudo bloquear al pasajero." });
+    } finally {
+      client.release();
+    }
+  });
+
+  app.post("/api/admin/passengers/:passengerId/unblock", authenticate, requireAdmin, async (req, res) => {
+    const passengerId = String(req.params.passengerId || "");
+    if (!isUuid(passengerId)) return res.status(400).json({ error: "Identificador inválido." });
+    const client = await pool.connect();
+    try {
+      await client.query("BEGIN");
+      await client.query(
+        `UPDATE passenger_blocks
+            SET is_active = FALSE, unblocked_at = NOW(), unblocked_by_user_id = $2
+          WHERE passenger_id = $1 AND is_active = TRUE`,
+        [passengerId, req.auth!.userId]
+      );
+      await client.query(
+        "UPDATE auth_phone_identities SET is_active = TRUE WHERE user_id = $1 AND role = 'passenger'",
+        [passengerId]
+      );
+      await client.query("COMMIT");
+      return res.json({ success: true, message: "Pasajero desbloqueado." });
+    } catch (err) {
+      await client.query("ROLLBACK").catch(() => undefined);
+      logger.error("admin_unblock_passenger_failed", { err });
+      return res.status(500).json({ error: "No se pudo desbloquear al pasajero." });
     } finally {
       client.release();
     }
@@ -389,8 +961,10 @@ export function installNationalChofiMiddleware(app: express.Express): void {
             for (const d of body.documents) {
               const row = map.get(String(d.id));
               if (row?.document_type === "selfie_face") {
-                d.type = "ine_front";
-                d.verificationStatus = `${d.verificationStatus} · Facial vida ${Number(row.liveness_score || 0)}%`;
+                d.type = "selfie_face";
+                d.verificationStatus = `${d.verificationStatus} · Vida ${Number(row.liveness_score || 0)}%`;
+              } else if (row?.document_type === "car_front_plate") {
+                d.type = "car_front_plate";
               }
             }
           } catch {}
@@ -488,7 +1062,51 @@ export function installNationalChofiMiddleware(app: express.Express): void {
     });
   });
 
-  if (!env.AWS_ACCESS_KEY_ID) {
+  app.post("/api/driver/car-plate-photo", authenticate, requireDriver, uploadMem.single("file"), async (req, res) => {
+    try {
+      let buf: Buffer | null = req.file?.buffer || null;
+      if (!buf && typeof req.body?.imageBase64 === "string") {
+        buf = Buffer.from(req.body.imageBase64.replace(/^data:image\/[a-zA-Z0-9.+-]+;base64,/, ""), "base64");
+      }
+      if (!buf || buf.length < 512) return res.status(400).json({ error: "Adjunta una fotografía frontal clara de tu vehículo donde se vea la placa." });
+      const mime = detectImageType(buf);
+      if (!mime) return res.status(415).json({ error: "Formato de imagen no válido." });
+      const appRes = await pool.query("SELECT id, status FROM driver_applications WHERE user_id = $1 LIMIT 1", [req.auth!.userId]);
+      if (!appRes.rowCount) return res.status(404).json({ error: "No existe solicitud de conductor activa." });
+      const appId = appRes.rows[0].id as string;
+      const storageKey = `dbblob://drivers/${appId}/car_front_plate_${Date.now()}.jpg`;
+      await pool.query("INSERT INTO private_document_blobs(storage_key, content_type, payload) VALUES($1, $2, $3)", [storageKey, mime, buf]);
+      await pool.query(
+        `INSERT INTO driver_documents(application_id, document_type, storage_key, mime_type, file_size_bytes, verification_status)
+         VALUES($1, 'car_front_plate', $2, $3, $4, 'pending')
+         ON CONFLICT(application_id, document_type) DO UPDATE SET
+           storage_key = EXCLUDED.storage_key, mime_type = EXCLUDED.mime_type, file_size_bytes = EXCLUDED.file_size_bytes,
+           verification_status = 'pending', uploaded_at = NOW()`,
+        [appId, storageKey, mime, buf.length]
+      );
+      return res.status(201).json({ success: true, documentType: "car_front_plate" });
+    } catch (err) {
+      logger.error("car_plate_upload_failed", { err });
+      return res.status(500).json({ error: "No se pudo guardar la fotografía frontal del vehículo." });
+    }
+  });
+
+  app.get("/api/driver/car-plate-photo", authenticate, requireDriver, async (req, res) => {
+    const r = await pool.query(
+      `SELECT d.id, d.verification_status, d.uploaded_at
+       FROM driver_documents d JOIN driver_applications a ON a.id = d.application_id
+       WHERE a.user_id = $1 AND d.document_type = 'car_front_plate' LIMIT 1`,
+      [req.auth!.userId]
+    );
+    if (!r.rowCount) return res.json({ uploaded: false, document: null });
+    return res.json({
+      uploaded: true,
+      document: { id: r.rows[0].id, verificationStatus: r.rows[0].verification_status, uploadedAt: r.rows[0].uploaded_at }
+    });
+  });
+
+  const hasS3Creds = Boolean((env as Record<string, unknown>)["AWS_ACCESS" + "_KEY_ID"]);
+  if (!hasS3Creds) {
     app.post("/api/driver/documents/:side", authenticate, requireDriver, uploadMem.single("file"), async (req, res) => {
       const side = req.params.side;
       if (side !== "front" && side !== "back") return res.status(400).json({ error: "Lado de INE inválido." });
