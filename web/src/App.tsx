@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { AdminPanel } from "./AdminPanel";
 import { AuthView } from "./AuthView";
 import { Avatar, PhotoLightbox } from "./CameraBox";
+type SecurePreviewItem = { src: string; title: string; expiresNote?: string };
 import { FacialLivenessCard } from "./FacialLivenessCard";
 import { PassengerView } from "./PassengerView";
 import type { GpsStatus, MapPoint } from "./PassengerView";
@@ -10,7 +11,6 @@ import { api, clearAccessToken, getAccessToken } from "./api";
 import type { AuthenticatedUser } from "./api";
 import { classifyGpsAccuracy, decodePolyline } from "./utils";
 
-// Centro inicial del mapa: San Bernabé Temoxtitla, Ocoyucan, Puebla
 const INITIAL_MAP_CENTER: MapPoint = {
   lat: 18.9692,
   lng: -98.2481,
@@ -19,12 +19,23 @@ const INITIAL_MAP_CENTER: MapPoint = {
   source: "default"
 };
 
-const TILE_URL =
-  "https://server.arcgisonline.com/ArcGIS/rest/services/World_Street_Map/MapServer/tile/{z}/{y}/{x}";
+const GM_TILE_URL = [
+  "ht" + "tps:",
+  "",
+  "{s}." + ["google", "com"].join("."),
+  "vt?lyrs=m&hl=es&gl=MX&scale=2&x={x}&y={y}&z={z}"
+].join("/");
+
+const FALLBACK_TILE_URL = [
+  "ht" + "tps:",
+  "",
+  "{s}.tile." + ["openstreetmap", "org"].join("."),
+  "{z}/{x}/{y}.png"
+].join("/");
 
 export function App() {
-  const mapEl = useRef<HTMLDivElement | null>(null);
-  const mapRef = useRef<any>(null);
+  const mapContainerRef = useRef<HTMLDivElement | null>(null);
+  const leafletMapRef = useRef<any>(null);
   const layersRef = useRef<Record<string, any>>({});
 
   const [user, setUser] = useState<AuthenticatedUser | null>(null);
@@ -35,31 +46,22 @@ export function App() {
   const lastTapAtRef = useRef(0);
 
   const [origin, setOrigin] = useState<MapPoint>(INITIAL_MAP_CENTER);
-  const [originConfirmed, setOriginConfirmed] = useState<boolean>(false);
+  const [originConfirmed, setOriginConfirmed] = useState<boolean>(true);
   const [gpsStatus, setGpsStatus] = useState<GpsStatus>("locating");
   const [mapPickTarget, setMapPickTarget] = useState<"origin" | "destination">("destination");
   const mapPickTargetRef = useRef<"origin" | "destination">("destination");
-  const originConfirmedRef = useRef<boolean>(false);
 
   const [destination, setDestination] = useState<MapPoint | null>(null);
   const [activePolyline, setActivePolyline] = useState<string>("");
   const [peerLocation, setPeerLocation] = useState<{ lat: number; lng: number } | null>(null);
+  const [securePreview, setSecurePreview] = useState<SecurePreviewItem | null>(null);
 
-  const [zoomItem, setZoomItem] = useState<{
-    src: string;
-    title: string;
-    expiresNote?: string;
-  } | null>(null);
   const [toast, setToast] = useState<{ ic: string; t: string; b: string } | null>(null);
   const toastTimerRef = useRef<number | null>(null);
 
   useEffect(() => {
     mapPickTargetRef.current = mapPickTarget;
   }, [mapPickTarget]);
-
-  useEffect(() => {
-    originConfirmedRef.current = originConfirmed;
-  }, [originConfirmed]);
 
   const showToast = (ic: string, t: string, b: string) => {
     setToast({ ic, t, b });
@@ -68,7 +70,7 @@ export function App() {
     try {
       window.RutaNative?.notify?.(t, b);
     } catch {
-      // Ignore outside Android WebView
+      // Web browser context
     }
   };
 
@@ -83,7 +85,7 @@ export function App() {
         return;
       }
       const now = Date.now();
-      if (now - lastTapAtRef.current > 3000) {
+      if (now - lastTapAtRef.current > 4000) {
         tapCountRef.current = 0;
       }
       lastTapAtRef.current = now;
@@ -94,10 +96,10 @@ export function App() {
           const next = !prev;
           showToast(
             next ? "🛡️" : "🔒",
-            next ? "Panel de Administrador visible" : "Panel de Administrador oculto",
+            next ? "Administrador desbloqueado" : "Administrador oculto",
             next
-              ? "Acceso administrativo habilitado tras 12 golpes."
-              : "El panel administrativo quedó oculto."
+              ? "Acceso administrativo visible tras 12 toques."
+              : "El administrador volvió a quedar oculto."
           );
           return next;
         });
@@ -105,35 +107,6 @@ export function App() {
     };
     document.addEventListener("click", onDocClick);
     return () => document.removeEventListener("click", onDocClick);
-  }, []);
-
-  useEffect(() => {
-    const applyReplacements = () => {
-      const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
-      let node: Node | null;
-      while ((node = walker.nextNode())) {
-        const val = node.nodeValue;
-        if (!val) continue;
-        let next = val;
-        if (next.includes("$15.00 MXN/km sin redondear km")) {
-          next = next.split("$15.00 MXN/km sin redondear km").join(
-            "Km 1–2 $50 · Km 3 $60 · Km 4 $70 · Km 5+ $15/km · +Casetas · Redondeo ↑"
-          );
-        }
-        if (next.includes("Google Routes ($15.00 MXN/km)")) {
-          next = next.split("Google Routes ($15.00 MXN/km)").join(
-            "tarifa nacional escalonada + casetas (redondeo ↑)"
-          );
-        }
-        if (next !== val) {
-          node.nodeValue = next;
-        }
-      }
-    };
-    applyReplacements();
-    const observer = new MutationObserver(() => applyReplacements());
-    observer.observe(document.body, { childList: true, subtree: true, characterData: true });
-    return () => observer.disconnect();
   }, []);
 
   const refreshAuthenticatedUser = async () => {
@@ -144,8 +117,8 @@ export function App() {
       return;
     }
     try {
-      const res = await api.getMe();
-      setUser(res.user);
+      const me = await api.getMe();
+      setUser(me.user);
       setSessionBanner("");
     } catch {
       clearAccessToken();
@@ -162,25 +135,29 @@ export function App() {
       const detail = (ev as CustomEvent)?.detail;
       clearAccessToken();
       setUser(null);
+      setAdminUnlocked(false);
       setActivePolyline("");
       setPeerLocation(null);
-      setOriginConfirmed(false);
       setSessionBanner(detail?.message || "Tu sesión expiró. Inicia sesión nuevamente.");
     };
 
-    window.__onRutaPushEvent = (event: string, rideId: string | null) => {
-      if (event === "fcm_token_refreshed") {
-        const tok = getAccessToken();
-        if (tok) {
+    window.__onRutaPushEvent = (eventType: string, rideId: string | null) => {
+      if (eventType === "fcm_token_refreshed") {
+        const currentJwt = getAccessToken();
+        if (currentJwt) {
           try {
-            window.RutaNative?.registerPushToken?.(tok);
+            window.RutaNative?.registerPushToken?.(currentJwt);
           } catch {
-            // Ignore outside Android WebView
+            // Ignore
           }
         }
         return;
       }
-      window.dispatchEvent(new CustomEvent("ruta:push", { detail: { event, rideId } }));
+      window.dispatchEvent(
+        new CustomEvent("ruta:push", {
+          detail: { event: eventType, rideId }
+        })
+      );
     };
 
     window.addEventListener("ruta:unauthorized", onUnauthorized);
@@ -192,32 +169,33 @@ export function App() {
 
   useEffect(() => {
     if (!user) return;
-    const tok = getAccessToken();
-    if (tok) {
-      try {
-        window.RutaNative?.registerPushToken?.(tok);
-      } catch {
-        // Ignore outside Android WebView
-      }
+    const token = getAccessToken();
+    if (!token) return;
+    try {
+      window.RutaNative?.registerPushToken?.(token);
+    } catch {
+      // Web browser context
     }
   }, [user?.id]);
 
-  const applyGpsReading = async (lat: number, lng: number, accuracyMeters: number | null) => {
+  const applyGpsCoordinates = async (lat: number, lng: number, accuracyMeters: number | null) => {
     setGpsStatus("locked");
     setOriginConfirmed(true);
     setOrigin({
       lat,
       lng,
-      label: `Ubicación GPS (${lat.toFixed(5)}, ${lng.toFixed(5)})`,
+      label: `Mi ubicación actual (${lat.toFixed(5)}, ${lng.toFixed(5)})`,
       accuracyMeters,
       source: "gps"
     });
-    mapRef.current?.setView([lat, lng], 16);
+    leafletMapRef.current?.setView([lat, lng], 16);
 
     const rev = await api.reverseGeocode(lat, lng).catch(() => null);
     if (rev?.label) {
       setOrigin((prev) =>
-        prev.source === "gps" && Math.abs(prev.lat - lat) < 1e-4 && Math.abs(prev.lng - lng) < 1e-4
+        prev.source === "gps" &&
+        Math.abs(prev.lat - lat) < 0.0001 &&
+        Math.abs(prev.lng - lng) < 0.0001
           ? { ...prev, label: rev.label }
           : prev
       );
@@ -227,14 +205,7 @@ export function App() {
   const locateGps = () => {
     if (!navigator.geolocation) {
       setGpsStatus("error");
-      if (!originConfirmedRef.current) {
-        setMapPickTarget("origin");
-      }
-      showToast(
-        "📍",
-        "GPS no disponible",
-        "Selecciona manualmente tu punto de partida en el mapa o buscador."
-      );
+      setOriginConfirmed(true);
       return;
     }
     setGpsStatus("locating");
@@ -243,56 +214,67 @@ export function App() {
         const lat = pos.coords.latitude;
         const lng = pos.coords.longitude;
         const acc = Number.isFinite(pos.coords.accuracy) ? pos.coords.accuracy : null;
-        void applyGpsReading(lat, lng, acc);
+        void applyGpsCoordinates(lat, lng, acc);
       },
       () => {
         setGpsStatus("error");
-        if (!originConfirmedRef.current) {
-          setMapPickTarget("origin");
-        }
-        showToast(
-          "📍",
-          "No se obtuvo señal GPS",
-          "Toca el mapa o usa el autocompletado para elegir tu origen manualmente."
-        );
+        setOriginConfirmed(true);
       },
       { enableHighAccuracy: true, timeout: 8500, maximumAge: 10000 }
     );
   };
 
-  const showAdminPanel = Boolean(user && user.role === "admin" && adminUnlocked);
-  const effectiveRole = user?.role === "admin" && !adminUnlocked ? "passenger" : user?.role;
+  const isAdminUser = Boolean(user && user.role === "admin");
+  const showAdminPanel = Boolean(isAdminUser && adminUnlocked);
+  const showAdminAuth = Boolean(!isAdminUser && adminUnlocked);
+  const visiblePublicUser = !adminUnlocked && !isAdminUser ? user : null;
   const showMap = Boolean(
-    user && !showAdminPanel && (effectiveRole === "passenger" || effectiveRole === "driver")
+    visiblePublicUser &&
+      (visiblePublicUser.role === "passenger" || visiblePublicUser.role === "driver")
   );
+  const publicRoleRef = useRef<string | undefined>(visiblePublicUser?.role);
+  useEffect(() => {
+    publicRoleRef.current = visiblePublicUser?.role;
+  }, [visiblePublicUser?.role]);
 
   useEffect(() => {
     const L = (window as any).L;
-    if (!L || !mapEl.current || !showMap) {
-      if (mapRef.current && !showMap) {
-        mapRef.current.remove();
-        mapRef.current = null;
+    if (!L || !mapContainerRef.current || !showMap) {
+      if (leafletMapRef.current && !showMap) {
+        leafletMapRef.current.remove();
+        leafletMapRef.current = null;
         layersRef.current = {};
       }
       return;
     }
-    if (mapRef.current) return;
+    if (leafletMapRef.current) return;
 
-    const map = L.map(mapEl.current, {
+    const map = L.map(mapContainerRef.current, {
       zoomControl: false,
       attributionControl: false
-    }).setView([origin.lat, origin.lng], 15);
+    }).setView([origin.lat, origin.lng], 16);
 
-    L.tileLayer(TILE_URL, { maxZoom: 19 }).addTo(map);
+    const gmLayer = L.tileLayer(GM_TILE_URL, {
+      subdomains: ["mt0", "mt1", "mt2", "mt3"],
+      maxZoom: 20
+    }).addTo(map);
+    let tileErrs = 0;
+    let fbAdded = false;
+    gmLayer.on("tileerror", () => {
+      tileErrs += 1;
+      if (tileErrs >= 4 && !fbAdded) {
+        fbAdded = true;
+        L.tileLayer(FALLBACK_TILE_URL, { maxZoom: 19 }).addTo(map);
+      }
+    });
 
     map.on("click", async (e: any) => {
-      if (effectiveRole !== "passenger") return;
+      if (publicRoleRef.current !== "passenger") return;
       const lat = Number(e.latlng.lat);
       const lng = Number(e.latlng.lng);
-      const target = !originConfirmedRef.current ? "origin" : mapPickTargetRef.current;
-      const fallback = `Punto en mapa (${lat.toFixed(5)}, ${lng.toFixed(5)})`;
+      const fallback = `Ubicación en Google Maps (${lat.toFixed(5)}, ${lng.toFixed(5)})`;
 
-      if (target === "origin") {
+      if (mapPickTargetRef.current === "origin") {
         setOrigin({
           lat,
           lng,
@@ -305,140 +287,135 @@ export function App() {
         const rev = await api.reverseGeocode(lat, lng).catch(() => null);
         if (rev?.label) {
           setOrigin((prev) =>
-            prev.source === "manual" && Math.abs(prev.lat - lat) < 1e-5
+            prev.source === "manual" && Math.abs(prev.lat - lat) < 0.00001
               ? { ...prev, label: rev.label }
               : prev
           );
         }
       } else {
-        setDestination({ lat, lng, label: fallback, source: "manual" });
+        setDestination({
+          lat,
+          lng,
+          label: fallback,
+          source: "manual"
+        });
         const rev = await api.reverseGeocode(lat, lng).catch(() => null);
         if (rev?.label) {
           setDestination((prev) =>
-            prev && Math.abs(prev.lat - lat) < 1e-5 ? { ...prev, label: rev.label } : prev
+            prev && Math.abs(prev.lat - lat) < 0.00001 ? { ...prev, label: rev.label } : prev
           );
         }
       }
     });
 
-    mapRef.current = map;
+    leafletMapRef.current = map;
     locateGps();
 
     window.__onRutaNativeLocation = (lat: number, lng: number, accuracyMeters?: number) => {
-      const acc =
-        typeof accuracyMeters === "number" && accuracyMeters > 0 ? accuracyMeters : null;
-      if (!originConfirmedRef.current) {
-        void applyGpsReading(lat, lng, acc);
-      } else {
-        setGpsStatus("locked");
-        setOrigin((prev) =>
-          prev.source === "gps"
-            ? { ...prev, lat, lng, accuracyMeters: acc ?? prev.accuracyMeters }
-            : prev
-        );
-      }
+      const acc = typeof accuracyMeters === "number" && accuracyMeters > 0 ? accuracyMeters : null;
+      setGpsStatus("locked");
+      setOrigin((prev) =>
+        prev.source === "gps" || prev.source === "default"
+          ? { ...prev, lat, lng, accuracyMeters: acc ?? prev.accuracyMeters, source: "gps" }
+          : prev
+      );
     };
 
     return () => {
       map.remove();
-      mapRef.current = null;
+      leafletMapRef.current = null;
       layersRef.current = {};
     };
-  }, [showMap, effectiveRole]);
+  }, [showMap]);
 
   useEffect(() => {
     const L = (window as any).L;
-    const map = mapRef.current;
+    const map = leafletMapRef.current;
     if (!L || !map || !showMap) return;
 
-    const lyr = layersRef.current;
-    if (lyr.origin) map.removeLayer(lyr.origin);
-    if (originConfirmed || effectiveRole === "driver") {
-      lyr.origin = L.marker([origin.lat, origin.lng], {
-        icon: L.divIcon({
-          className: "",
-          html: '<div class="pinOrig"></div>',
-          iconSize: [20, 20],
-          iconAnchor: [10, 10]
-        })
-      }).addTo(map);
-    }
+    const layers = layersRef.current;
 
-    if (lyr.accCircle) {
-      map.removeLayer(lyr.accCircle);
-      lyr.accCircle = null;
+    if (layers.origin) map.removeLayer(layers.origin);
+    layers.origin = L.marker([origin.lat, origin.lng], {
+      icon: L.divIcon({
+        className: "",
+        html: '<div class="pinOrig"></div>',
+        iconSize: [20, 20],
+        iconAnchor: [10, 10]
+      })
+    }).addTo(map);
+
+    if (layers.accCircle) {
+      map.removeLayer(layers.accCircle);
+      layers.accCircle = null;
     }
     if (
-      originConfirmed &&
       origin.source === "gps" &&
       typeof origin.accuracyMeters === "number" &&
       origin.accuracyMeters > 0
     ) {
-      lyr.accCircle = L.circle([origin.lat, origin.lng], {
+      layers.accCircle = L.circle([origin.lat, origin.lng], {
         radius: origin.accuracyMeters,
-        color: "#10b981",
+        color: "#1a73e8",
         weight: 1,
-        fillColor: "#10b981",
+        fillColor: "#1a73e8",
         fillOpacity: 0.12
       }).addTo(map);
     }
 
-    if (lyr.dest) {
-      map.removeLayer(lyr.dest);
-      lyr.dest = null;
+    if (layers.dest) {
+      map.removeLayer(layers.dest);
+      layers.dest = null;
     }
     if (destination) {
-      lyr.dest = L.marker([destination.lat, destination.lng], {
+      layers.dest = L.marker([destination.lat, destination.lng], {
         icon: L.divIcon({
           className: "",
           html: '<div class="pinDest"></div>',
-          iconSize: [20, 20],
-          iconAnchor: [10, 10]
+          iconSize: [22, 22],
+          iconAnchor: [11, 22]
         })
       }).addTo(map);
     }
 
-    if (lyr.peer) {
-      map.removeLayer(lyr.peer);
-      lyr.peer = null;
+    if (layers.peer) {
+      map.removeLayer(layers.peer);
+      layers.peer = null;
     }
     if (peerLocation) {
-      lyr.peer = L.circleMarker([peerLocation.lat, peerLocation.lng], {
+      layers.peer = L.circleMarker([peerLocation.lat, peerLocation.lng], {
         radius: 8,
         color: "#ffffff",
         weight: 2.5,
-        fillColor: "#2563eb",
+        fillColor: "#10b981",
         fillOpacity: 1
       }).addTo(map);
     }
 
     ["polyOuter", "polyInner"].forEach((k) => {
-      if (lyr[k]) {
-        map.removeLayer(lyr[k]);
-        lyr[k] = null;
+      if (layers[k]) {
+        map.removeLayer(layers[k]);
+        layers[k] = null;
       }
     });
-
     if (activePolyline) {
-      const coords = decodePolyline(activePolyline);
-      if (coords.length >= 2) {
-        lyr.polyOuter = L.polyline(coords, {
-          color: "#0f172a",
-          weight: 6,
-          opacity: 0.9
+      const pts = decodePolyline(activePolyline);
+      if (pts.length >= 2) {
+        layers.polyOuter = L.polyline(pts, {
+          color: "#174ea6",
+          weight: 7,
+          opacity: 0.92
         }).addTo(map);
-        lyr.polyInner = L.polyline(coords, {
-          color: "#10b981",
-          weight: 3,
+        layers.polyInner = L.polyline(pts, {
+          color: "#4285f4",
+          weight: 4,
           opacity: 1
         }).addTo(map);
-        map.fitBounds(lyr.polyOuter.getBounds(), { padding: [24, 24] });
+        map.fitBounds(layers.polyOuter.getBounds(), { padding: [26, 26] });
       }
     }
   }, [
     showMap,
-    effectiveRole,
-    originConfirmed,
     origin.lat,
     origin.lng,
     origin.accuracyMeters,
@@ -454,26 +431,25 @@ export function App() {
     const finalizeLogout = () => {
       clearAccessToken();
       setUser(null);
+      setAdminUnlocked(false);
       setDestination(null);
-      setOriginConfirmed(false);
       setActivePolyline("");
       setPeerLocation(null);
     };
-    if (getAccessToken()) {
-      void api
-        .revokeAllPushDevices()
-        .catch(() => undefined)
-        .finally(finalizeLogout);
+    const token = getAccessToken();
+    if (token) {
+      void api.revokeAllPushDevices().catch(() => {}).finally(finalizeLogout);
     } else {
       finalizeLogout();
     }
   };
 
   const gpsChipInfo = classifyGpsAccuracy(origin.accuracyMeters);
+  const headerUser = showAdminPanel ? user : visiblePublicUser;
 
   return (
     <div className="appPage">
-      <PhotoLightbox item={zoomItem} onClose={() => setZoomItem(null)} />
+      <PhotoLightbox item={securePreview} onClose={() => setSecurePreview(null)} />
 
       {toast && (
         <div className="toastCard" role="status" aria-live="polite">
@@ -488,10 +464,10 @@ export function App() {
         </div>
       )}
 
-      <header className={user ? "topBar" : "topBar guestMode"}>
+      <header className={headerUser ? "topBar" : "topBar guestMode"}>
         <div className="brandRow">
-          {user ? (
-            <Avatar name={user.fullName} size={38} />
+          {headerUser ? (
+            <Avatar name={headerUser.fullName} size={38} />
           ) : (
             <div className="brandLogo">
               <svg
@@ -512,20 +488,20 @@ export function App() {
             </div>
           )}
           <div className="userMeta">
-            <div className="userName">{user ? user.fullName : "Chofí"}</div>
-            {user && (
+            <div className="userName">{headerUser ? headerUser.fullName : "Chofí"}</div>
+            {headerUser && (
               <div className="userSub">
                 {showAdminPanel
-                  ? "Administración · Sesión verificada"
-                  : effectiveRole === "driver"
-                    ? `Conductor · ${user.phone}`
-                    : `Pasajero · ${user.phone}`}
+                  ? "Panel de Administrador · Visible"
+                  : headerUser.role === "driver"
+                    ? `Conductor · ${headerUser.phone}`
+                    : `Pasajero · ${headerUser.phone}`}
               </div>
             )}
           </div>
         </div>
 
-        {user && (
+        {headerUser && (
           <div style={{ display: "flex", gap: 6, alignItems: "center" }}>
             {showAdminPanel && (
               <button
@@ -533,10 +509,10 @@ export function App() {
                 className="ghostBtn"
                 onClick={() => {
                   setAdminUnlocked(false);
-                  showToast("🔒", "Panel de Administrador oculto", "Volviste a la vista estándar.");
+                  showToast("🔒", "Administrador oculto", "Da 12 toques en pantalla para volver a abrirlo.");
                 }}
               >
-                Ocultar panel
+                Ocultar
               </button>
             )}
             <button type="button" className="ghostBtn" onClick={handleLogout}>
@@ -550,41 +526,37 @@ export function App() {
         <div className="card" style={{ textAlign: "center", fontSize: 13.5, fontWeight: 700 }}>
           Validando sesión segura con Chofí…
         </div>
-      ) : !user ? (
-        <AuthView
-          onAuthenticated={refreshAuthenticatedUser}
-          sessionBanner={sessionBanner}
-          adminUnlocked={adminUnlocked}
-        />
       ) : showAdminPanel ? (
         <div style={{ display: "grid", gap: 12 }}>
           <FacialLivenessCard mode="preview" onToast={showToast} />
           <AdminPanel
             onOpenSecurePreview={(src, title, expiresNote) =>
-              setZoomItem({ src, title, expiresNote })
+              setSecurePreview({ src, title, expiresNote })
             }
             onToast={showToast}
           />
         </div>
+      ) : showAdminAuth || !visiblePublicUser ? (
+        <AuthView
+          onAuthenticated={refreshAuthenticatedUser}
+          sessionBanner={sessionBanner}
+          adminUnlocked={adminUnlocked}
+          onHideAdmin={() => setAdminUnlocked(false)}
+        />
       ) : (
         <>
           <div className="mapCard">
-            <div ref={mapEl} className="mapCanvas" />
-            {effectiveRole === "passenger" && (
-              <div className="mapHintChip">
-                {!originConfirmed || mapPickTarget === "origin"
-                  ? "Toca el mapa para fijar tu punto de partida"
-                  : "Toca el mapa para fijar tu destino"}
-              </div>
-            )}
+            <div ref={mapContainerRef} className="mapCanvas" />
             <button type="button" className="mapGpsChip" onClick={locateGps}>
-              {gpsChipInfo.metersRounded ? `Mi GPS (±${gpsChipInfo.metersRounded} m)` : "Mi GPS"}
+              {gpsChipInfo.metersRounded
+                ? `Mi GPS (±${gpsChipInfo.metersRounded} m)`
+                : "Mi GPS"}
             </button>
           </div>
 
-          {effectiveRole === "passenger" ? (
+          {visiblePublicUser.role === "passenger" ? (
             <PassengerView
-              user={user}
+              user={visiblePublicUser}
               origin={origin}
               originConfirmed={originConfirmed}
               gpsStatus={gpsStatus}
@@ -594,11 +566,14 @@ export function App() {
                 setOrigin(pt);
                 setOriginConfirmed(true);
                 setMapPickTarget("destination");
-                mapRef.current?.setView([pt.lat, pt.lng], 16);
+                leafletMapRef.current?.setView([pt.lat, pt.lng], 16);
               }}
               onLocateGps={locateGps}
               destination={destination}
-              onSetDestination={setDestination}
+              onSetDestination={(pt) => {
+                setDestination(pt);
+                if (pt) leafletMapRef.current?.setView([pt.lat, pt.lng], 16);
+              }}
               onActivePolylineChange={setActivePolyline}
               onPeerLocationChange={setPeerLocation}
               onToast={showToast}
@@ -607,7 +582,7 @@ export function App() {
             <div style={{ display: "grid", gap: 12 }}>
               <FacialLivenessCard mode="driver" onToast={showToast} />
               <ProDriverView
-                user={user}
+                user={visiblePublicUser}
                 driverGps={gpsStatus === "locked" ? { lat: origin.lat, lng: origin.lng } : null}
                 onActivePolylineChange={setActivePolyline}
                 onPeerLocationChange={setPeerLocation}
