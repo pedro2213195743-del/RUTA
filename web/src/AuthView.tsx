@@ -9,7 +9,7 @@ const RESERVED_ADMIN_PHONE = "+522213195743";
 function getOrCreateDevicePhone(role: "passenger" | "driver"): string {
   const storageKey = `chofi_dev_id_${role}`;
   try {
-    const existing = localStorage.getItem(storageKey);
+    const existing = sessionStorage.getItem(storageKey);
     if (existing && /^\+528[01]\d{8}$/.test(existing)) {
       return existing;
     }
@@ -22,7 +22,7 @@ function getOrCreateDevicePhone(role: "passenger" | "driver"): string {
   const digits = (String(arr[0]) + String(arr[1])).replace(/\D/g, "").padEnd(8, "7").slice(0, 8);
   const generated = `${prefix}${digits}`;
   try {
-    localStorage.setItem(storageKey, generated);
+    sessionStorage.setItem(storageKey, generated);
   } catch {
     // Ignore storage error
   }
@@ -45,7 +45,7 @@ export function AuthView({
   const [publicTab, setPublicTab] = useState<PublicRoleTab>("signup_passenger");
   const [fullName, setFullName] = useState(() => {
     try {
-      return localStorage.getItem("chofi_public_name") || "";
+      return sessionStorage.getItem("chofi_public_name") || "";
     } catch {
       return "";
     }
@@ -101,7 +101,7 @@ export function AuthView({
       const role = publicTab === "signup_driver" ? "driver" : "passenger";
       const devicePhone = getOrCreateDevicePhone(role);
       try {
-        localStorage.setItem("chofi_public_name", fullName.trim());
+        sessionStorage.setItem("chofi_public_name", fullName.trim());
       } catch {
         // Ignore
       }
