@@ -14,6 +14,7 @@ import { publicSignup } from "./routes/publicSignup.js";
 import { mobility } from "./routes/mobility.js";
 import { push } from "./routes/push.js";
 import { publicShare } from "./routes/publicShare.js";
+import { installNationalChofiMiddleware } from "./nationalChofi.js";
 
 class CorsOriginError extends Error {
   readonly statusCode = 403;
@@ -96,6 +97,7 @@ export function createApp() {
     })
   );
 
+  installNationalChofiMiddleware(app);
   app.use("/api", publicShare);
   app.use("/api/auth", authOtp);
   app.use("/api/signup", publicSignup);
