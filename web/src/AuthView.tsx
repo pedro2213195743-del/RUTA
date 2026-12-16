@@ -1,32 +1,48 @@
 import { useEffect, useState } from "react";
-import { api, setAccessToken } from "./api";
+import { api, getActiveApiBase, setAccessToken } from "./api";
 import { normalizeMexicanPhone } from "./utils";
 
 type AuthMode = "login" | "signup_passenger" | "signup_driver";
+
+const RESERVED_ADMIN_PHONE = "+522213195743";
 
 interface Props {
   onAuthenticated: () => Promise<void>;
   sessionBanner?: string;
   adminUnlocked?: boolean;
+  onHideAdmin?: () => void;
 }
 
-export function AuthView({ onAuthenticated, sessionBanner, adminUnlocked = false }: Props) {
+export function AuthView({
+  onAuthenticated,
+  sessionBanner,
+  adminUnlocked = false,
+  onHideAdmin
+}: Props) {
   const [mode, setMode] = useState<AuthMode>("login");
   const [step, setStep] = useState<"form" | "otp">("form");
   const [fullName, setFullName] = useState("");
   const [phoneInput, setPhoneInput] = useState("");
   const [normalizedPhone, setNormalizedPhone] = useState("");
   const [privacyAccepted, setPrivacyAccepted] = useState(false);
-  const [otpCode, setOtpCode] = useState("");
+  const [code, setCode] = useState("");
   const [busy, setBusy] = useState(false);
   const [infoMsg, setInfoMsg] = useState("");
   const [errMsg, setErrMsg] = useState("");
 
   useEffect(() => {
+    setStep("form");
+    setCode("");
+    setErrMsg("");
+    setInfoMsg("");
+    setPhoneInput("");
+  }, [adminUnlocked]);
+
+  useEffect(() => {
     try {
       window.RutaNative?.setPrivacyScreen?.(step === "otp");
     } catch {
-      // Ignore outside Android WebView
+      // Web browser context
     }
     return () => {
       try {
@@ -37,10 +53,10 @@ export function AuthView({ onAuthenticated, sessionBanner, adminUnlocked = false
     };
   }, [step]);
 
-  const switchMode = (nextMode: AuthMode) => {
-    setMode(nextMode);
+  const switchMode = (next: AuthMode) => {
+    setMode(next);
     setStep("form");
-    setOtpCode("");
+    setCode("");
     setErrMsg("");
     setInfoMsg("");
   };
@@ -51,6 +67,41 @@ export function AuthView({ onAuthenticated, sessionBanner, adminUnlocked = false
     const phone = normalizeMexicanPhone(phoneInput);
     if (!phone) {
       setErrMsg("Ingresa un número celular mexicano válido de 10 dígitos.");
+      return;
+    }
+
+    if (adminUnlocked) {
+      if (phone !== RESERVED_ADMIN_PHONE) {
+        setErrMsg("Ingresa el número exclusivo autorizado de Administrador.");
+        return;
+      }
+      setBusy(true);
+      try {
+        const resp = await fetch(`${getActiveApiBase()}/auth/otp/start`, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            "X-Chofi-Admin": "1"
+          },
+          body: JSON.stringify({ phone })
+        });
+        const data = await resp.json().catch(() => ({}));
+        if (!resp.ok) {
+          throw new Error(data?.error || "No fue posible enviar el código SMS de administrador.");
+        }
+        setNormalizedPhone(phone);
+        setStep("otp");
+        setInfoMsg(data?.message || "Código SMS enviado al teléfono de Administrador.");
+      } catch (err: any) {
+        setErrMsg(err?.message || "No fue posible enviar el código SMS.");
+      } finally {
+        setBusy(false);
+      }
+      return;
+    }
+
+    if (phone === RESERVED_ADMIN_PHONE) {
+      setErrMsg("Este número no está habilitado para acceso de pasajero ni conductor.");
       return;
     }
 
@@ -86,7 +137,7 @@ export function AuthView({ onAuthenticated, sessionBanner, adminUnlocked = false
 
   const handleVerifyCode = async () => {
     setErrMsg("");
-    const cleanCode = otpCode.replace(/\D/g, "");
+    const cleanCode = code.replace(/\D/g, "");
     if (cleanCode.length < 4) {
       setErrMsg("Ingresa el código numérico recibido por SMS.");
       return;
@@ -94,6 +145,29 @@ export function AuthView({ onAuthenticated, sessionBanner, adminUnlocked = false
 
     setBusy(true);
     try {
+      if (adminUnlocked) {
+        const resp = await fetch(`${getActiveApiBase()}/auth/otp/verify`, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            "X-Chofi-Admin": "1"
+          },
+          body: JSON.stringify({ phone: normalizedPhone, code: cleanCode })
+        });
+        const data = await resp.json().catch(() => ({}));
+        if (!resp.ok || !data?.accessToken) {
+          throw new Error(data?.error || "Código SMS inválido o expirado.");
+        }
+        setAccessToken(data.accessToken);
+        try {
+          window.RutaNative?.registerPushToken?.(data.accessToken);
+        } catch {
+          // Ignore
+        }
+        await onAuthenticated();
+        return;
+      }
+
       const res =
         mode === "login"
           ? await api.verifyOtp(normalizedPhone, cleanCode)
@@ -115,7 +189,7 @@ export function AuthView({ onAuthenticated, sessionBanner, adminUnlocked = false
       try {
         window.RutaNative?.registerPushToken?.(res.accessToken);
       } catch {
-        // Ignore outside Android WebView
+        // Web browser context
       }
       await onAuthenticated();
     } catch (err: any) {
@@ -125,22 +199,110 @@ export function AuthView({ onAuthenticated, sessionBanner, adminUnlocked = false
     }
   };
 
+  if (adminUnlocked) {
+    return (
+      <div className="card" style={{ display: "grid", gap: 12, border: "1.5px solid #0f172a" }}>
+        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8 }}>
+          <div>
+            <h2 style={{ fontSize: 18, fontWeight: 900 }}>🛡️ Acceso Administrador</h2>
+            <p style={{ fontSize: 12, color: "#64748b", marginTop: 2 }}>
+              Panel desbloqueado con 12 toques en pantalla.
+            </p>
+          </div>
+          {onHideAdmin && (
+            <button type="button" className="ghostBtn" onClick={onHideAdmin}>
+              Ocultar
+            </button>
+          )}
+        </div>
+
+        {step === "form" ? (
+          <div style={{ display: "grid", gap: 11 }}>
+            <div>
+              <label className="fieldLabel" htmlFor="ruta-admin-phone">
+                Teléfono exclusivo de Administrador (10 dígitos)
+              </label>
+              <input
+                id="ruta-admin-phone"
+                className="textInput"
+                inputMode="tel"
+                value={phoneInput}
+                onChange={(e) => setPhoneInput(e.target.value)}
+                onKeyDown={(e) => e.key === "Enter" && void handleRequestCode()}
+                placeholder="Ingresa el número autorizado"
+                autoComplete="tel"
+              />
+            </div>
+
+            {errMsg && <div className="statusBanner error">{errMsg}</div>}
+
+            <button
+              type="button"
+              className="btnPrimary"
+              disabled={busy}
+              onClick={() => void handleRequestCode()}
+            >
+              {busy ? "Enviando código SMS…" : "Recibir código de Administrador"}
+            </button>
+          </div>
+        ) : (
+          <div style={{ display: "grid", gap: 11 }}>
+            {infoMsg && <div className="statusBanner ok">{infoMsg}</div>}
+            <div>
+              <label className="fieldLabel" htmlFor="ruta-admin-otp">
+                Código SMS de Administrador
+              </label>
+              <input
+                id="ruta-admin-otp"
+                className="textInput"
+                inputMode="numeric"
+                autoComplete="one-time-code"
+                maxLength={10}
+                value={code}
+                onChange={(e) => setCode(e.target.value.replace(/\D/g, ""))}
+                onKeyDown={(e) => e.key === "Enter" && void handleVerifyCode()}
+                placeholder="Código recibido por SMS"
+              />
+            </div>
+
+            {errMsg && <div className="statusBanner error">{errMsg}</div>}
+
+            <button
+              type="button"
+              className="btnPrimary"
+              disabled={busy}
+              onClick={() => void handleVerifyCode()}
+            >
+              {busy ? "Verificando…" : "Abrir Panel de Administrador"}
+            </button>
+            <button
+              type="button"
+              className="ghostBtn"
+              disabled={busy}
+              onClick={() => {
+                setStep("form");
+                setCode("");
+                setErrMsg("");
+              }}
+            >
+              Volver
+            </button>
+          </div>
+        )}
+      </div>
+    );
+  }
+
   return (
     <div className="card" style={{ display: "grid", gap: 12 }}>
       <div>
         <h2 style={{ fontSize: 19, fontWeight: 900 }}>Acceso Seguro Chofí</h2>
         <p style={{ fontSize: 12.5, color: "#64748b", marginTop: 3, lineHeight: 1.4 }}>
-          Autenticación verificada por SMS en toda la República Mexicana para Pasajeros y Conductores.
+          Autenticación verificada por SMS para Pasajeros y Conductores en toda la República Mexicana.
         </p>
       </div>
 
-      {adminUnlocked && (
-        <div className="statusBanner ok">🛡️ Acceso de Administrador habilitado (12 golpes)</div>
-      )}
-
-      {sessionBanner && (
-        <div className="statusBanner warn">{sessionBanner}</div>
-      )}
+      {sessionBanner && <div className="statusBanner warn">{sessionBanner}</div>}
 
       <div className="roleTabs" style={{ gridTemplateColumns: "1fr 1fr 1fr", marginBottom: 2 }}>
         <button
@@ -148,7 +310,7 @@ export function AuthView({ onAuthenticated, sessionBanner, adminUnlocked = false
           className={mode === "login" ? "roleTab active" : "roleTab"}
           onClick={() => switchMode("login")}
         >
-          Iniciar sesión
+          Entrar
         </button>
         <button
           type="button"
@@ -178,7 +340,7 @@ export function AuthView({ onAuthenticated, sessionBanner, adminUnlocked = false
                 className="textInput"
                 value={fullName}
                 onChange={(e) => setFullName(e.target.value)}
-                placeholder="Ej. Pedro Aguirre"
+                placeholder="Nombre y apellidos"
                 autoComplete="name"
               />
             </div>
@@ -224,7 +386,7 @@ export function AuthView({ onAuthenticated, sessionBanner, adminUnlocked = false
               <span>
                 Acepto el aviso de privacidad y el tratamiento seguro de mis datos para operar servicios de movilidad en Chofí.
                 {mode === "signup_driver" &&
-                  " Mi cuenta requerirá cargar ambos lados de mi INE y autorización administrativa."}
+                  " Mi cuenta requerirá cargar INE (frente y reverso), verificación facial con prueba de vida ≥ 65% y autorización."}
               </span>
             </label>
           )}
@@ -258,8 +420,8 @@ export function AuthView({ onAuthenticated, sessionBanner, adminUnlocked = false
               inputMode="numeric"
               autoComplete="one-time-code"
               maxLength={10}
-              value={otpCode}
-              onChange={(e) => setOtpCode(e.target.value.replace(/\D/g, ""))}
+              value={code}
+              onChange={(e) => setCode(e.target.value.replace(/\D/g, ""))}
               onKeyDown={(e) => e.key === "Enter" && void handleVerifyCode()}
               placeholder="Ingresa el código recibido"
             />
@@ -282,7 +444,7 @@ export function AuthView({ onAuthenticated, sessionBanner, adminUnlocked = false
             disabled={busy}
             onClick={() => {
               setStep("form");
-              setOtpCode("");
+              setCode("");
               setErrMsg("");
             }}
           >
