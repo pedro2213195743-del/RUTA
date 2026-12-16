@@ -77,7 +77,7 @@ export function App() {
       const target = ev.target as HTMLElement | null;
       if (
         target?.closest(
-          "button, a, input, select, textarea, label, video, img, .leaflet-container, .roleTabs, .suggestList"
+          "button, a, input, select, textarea, video, .leaflet-container, .roleTabs, .suggestList"
         )
       ) {
         return;
@@ -116,14 +116,12 @@ export function App() {
         if (!val) continue;
         let next = val;
         if (next.includes("$15.00 MXN/km sin redondear km")) {
-          next = next.replaceAll(
-            "$15.00 MXN/km sin redondear km",
+          next = next.split("$15.00 MXN/km sin redondear km").join(
             "Km 1–2 $50 · Km 3 $60 · Km 4 $70 · Km 5+ $15/km · +Casetas · Redondeo ↑"
           );
         }
         if (next.includes("Google Routes ($15.00 MXN/km)")) {
-          next = next.replaceAll(
-            "Google Routes ($15.00 MXN/km)",
+          next = next.split("Google Routes ($15.00 MXN/km)").join(
             "tarifa nacional escalonada + casetas (redondeo ↑)"
           );
         }
