@@ -7,9 +7,10 @@ type AuthMode = "login" | "signup_passenger" | "signup_driver";
 interface Props {
   onAuthenticated: () => Promise<void>;
   sessionBanner?: string;
+  adminUnlocked?: boolean;
 }
 
-export function AuthView({ onAuthenticated, sessionBanner }: Props) {
+export function AuthView({ onAuthenticated, sessionBanner, adminUnlocked = false }: Props) {
   const [mode, setMode] = useState<AuthMode>("login");
   const [step, setStep] = useState<"form" | "otp">("form");
   const [fullName, setFullName] = useState("");
@@ -129,9 +130,13 @@ export function AuthView({ onAuthenticated, sessionBanner }: Props) {
       <div>
         <h2 style={{ fontSize: 19, fontWeight: 900 }}>Acceso Seguro Chofí</h2>
         <p style={{ fontSize: 12.5, color: "#64748b", marginTop: 3, lineHeight: 1.4 }}>
-          Autenticación verificada por SMS. Tu rol (Pasajero, Conductor o Administrador) se valida directamente en el servidor.
+          Autenticación verificada por SMS en toda la República Mexicana para Pasajeros y Conductores.
         </p>
       </div>
+
+      {adminUnlocked && (
+        <div className="statusBanner ok">🛡️ Acceso de Administrador habilitado (12 golpes)</div>
+      )}
 
       {sessionBanner && (
         <div className="statusBanner warn">{sessionBanner}</div>
