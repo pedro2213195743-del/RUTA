@@ -1,9 +1,11 @@
+import { installOpenMapsFallback } from "./openMaps.js";
 import { env } from "./config.js";
 import { pool } from "./db.js";
 import { APP_VERSION, normalizeMexicanPhone } from "./domain.js";
 import { createApp } from "./app.js";
 import { logger } from "./logger.js";
 
+installOpenMapsFallback();
 const app = createApp();
 const HOUSEKEEPING_INTERVAL_MS = 6 * 60 * 60 * 1000;
 
