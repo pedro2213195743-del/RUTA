@@ -4,6 +4,7 @@ import { pool } from "./db.js";
 import { APP_VERSION, normalizeMexicanPhone } from "./domain.js";
 import { createApp } from "./app.js";
 import { logger } from "./logger.js";
+import { ensureNationalCommercialSchema } from "./nationalChofi.js";
 
 installOpenMapsFallback();
 const app = createApp();
@@ -71,6 +72,7 @@ const server = app.listen(env.PORT, () => {
     nodeEnv: env.NODE_ENV,
     version: APP_VERSION
   });
+  void ensureNationalCommercialSchema();
   void ensureConfiguredAdmin();
   setInterval(() => void runScheduledHousekeeping(), HOUSEKEEPING_INTERVAL_MS).unref();
 });
