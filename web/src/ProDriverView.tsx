@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { api, getAccessToken } from "./api";
 import type { AuthenticatedUser, DocumentItem, DriverStatus, RideHistoryEntry } from "./api";
 import { IneUploadSlot, LiveCameraModal } from "./CameraBox";
+import { BlockPassengerModal, DriverCarPlateDossierCard, UserStatsBanner } from "./StatsAndExampleWidgets";
 import { MunicipalitySelector } from "./MunicipalitySelector";
 import { INITIAL_OPERATING_HUB } from "./municipalitiesCatalog";
 import type { CoverageMunicipality } from "./municipalitiesCatalog";
@@ -61,6 +62,8 @@ export function ProDriverView({
   const [ratingComment, setRatingComment] = useState("");
   const [submittingRating, setSubmittingRating] = useState(false);
 
+  const [blockTarget, setBlockTarget] = useState<{ rideId: string; passengerName: string } | null>(null);
+  const [statsTick, setStatsTick] = useState(0);
   const [errMsg, setErrMsg] = useState("");
   const pollBusyRef = useRef(false);
   const chatBusyRef = useRef(false);
@@ -340,6 +343,7 @@ export function ProDriverView({
       setActiveRide(null);
       onActivePolylineChange("");
       setCompletedRideForRating(finishedSnapshot);
+      setStatsTick((n) => n + 1);
       onToast(
         "🏁",
         "Servicio finalizado",
@@ -489,6 +493,8 @@ export function ProDriverView({
           </div>
         )}
 
+        {canUpload && <DriverCarPlateDossierCard onToast={onToast} />}
+
         {errMsg && <div className="statusBanner error">{errMsg}</div>}
 
         <button type="button" className="btnDark" onClick={() => void refreshDossier()}>
@@ -527,6 +533,17 @@ export function ProDriverView({
           {online ? "Pausar recepción" : "Ponerme disponible"}
         </button>
       </div>
+
+      <BlockPassengerModal
+        target={blockTarget}
+        onClose={() => setBlockTarget(null)}
+        onBlocked={(msg) => {
+          setBlockTarget(null);
+          onToast("🚫", "Pasajero bloqueado", msg);
+        }}
+      />
+
+      <UserStatsBanner role="driver" refreshTrigger={statsTick} />
 
       <MunicipalitySelector
         label="Municipio base de operación (Puebla 217 · Tlaxcala 60)"
@@ -622,6 +639,19 @@ export function ProDriverView({
               Guardar
             </button>
           </div>
+          <button
+            type="button"
+            className="ghostBtn"
+            style={{ color: "#b91c1c", borderColor: "#fecaca", background: "#fef2f2" }}
+            onClick={() =>
+              setBlockTarget({
+                rideId: completedRideForRating.id,
+                passengerName: completedRideForRating.passenger_name || "Pasajero"
+              })
+            }
+          >
+            🚫 Bloquear pasajero (No pagó / Comportamiento inapropiado)
+          </button>
         </div>
       ) : activeRide ? (
         <div className="reqItem" style={{ marginBottom: 0, display: "grid", gap: 10 }}>
@@ -939,15 +969,31 @@ export function ProDriverView({
                     Tu evaluación: {h.my_rating ? `${h.my_rating.stars} ★` : "Pendiente"} · Recibida:{" "}
                     {h.received_rating ? `${h.received_rating.stars} ★` : "Sin calificar"}
                   </div>
-                  {h.can_rate && (
+                  <div style={{ display: "flex", gap: 6, flexWrap: "wrap", marginTop: 2 }}>
+                    {h.can_rate && (
+                      <button
+                        type="button"
+                        className="ghostBtn"
+                        style={{ flex: 1 }}
+                        onClick={() => setCompletedRideForRating(h)}
+                      >
+                        ⭐ Calificar pasajero
+                      </button>
+                    )}
                     <button
                       type="button"
                       className="ghostBtn"
-                      onClick={() => setCompletedRideForRating(h)}
+                      style={{ flex: 1, color: "#b91c1c", borderColor: "#fecaca", background: "#fef2f2" }}
+                      onClick={() =>
+                        setBlockTarget({
+                          rideId: h.id,
+                          passengerName: h.counterpart_name || "Pasajero"
+                        })
+                      }
                     >
-                      Calificar pasajero
+                      🚫 Bloquear pasajero
                     </button>
-                  )}
+                  </div>
                 </div>
               ))
             )}
