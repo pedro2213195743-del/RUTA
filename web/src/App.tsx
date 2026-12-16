@@ -75,17 +75,20 @@ export function App() {
   };
 
   useEffect(() => {
-    const onDocClick = (ev: MouseEvent) => {
+    const onScreenTap = (ev: Event) => {
       const target = ev.target as HTMLElement | null;
       if (
-        target?.closest(
-          "button, a, input, select, textarea, video, .leaflet-container, .roleTabs, .suggestList"
+        target?.closest?.(
+          "button, a, input, select, textarea, video, .leaflet-container, .suggestList"
         )
       ) {
         return;
       }
       const now = Date.now();
-      if (now - lastTapAtRef.current > 4000) {
+      if (now - lastTapAtRef.current < 35) {
+        return;
+      }
+      if (now - lastTapAtRef.current > 4500) {
         tapCountRef.current = 0;
       }
       lastTapAtRef.current = now;
@@ -105,8 +108,9 @@ export function App() {
         });
       }
     };
-    document.addEventListener("click", onDocClick);
-    return () => document.removeEventListener("click", onDocClick);
+    const evtName = "PointerEvent" in window ? "pointerdown" : "touchstart";
+    window.addEventListener(evtName, onScreenTap, { passive: true });
+    return () => window.removeEventListener(evtName, onScreenTap);
   }, []);
 
   const refreshAuthenticatedUser = async () => {
@@ -494,8 +498,8 @@ export function App() {
                 {showAdminPanel
                   ? "Panel de Administrador · Visible"
                   : headerUser.role === "driver"
-                    ? `Conductor · ${headerUser.phone}`
-                    : `Pasajero · ${headerUser.phone}`}
+                    ? "Conductor · Cuenta activa"
+                    : "Pasajero · Cobertura nacional"}
               </div>
             )}
           </div>
