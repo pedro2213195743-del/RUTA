@@ -4,7 +4,7 @@ import { AuthView } from "./AuthView";
 import { Avatar, PhotoLightbox } from "./CameraBox";
 type SecurePreviewItem = { src: string; title: string; expiresNote?: string };
 import { FacialLivenessCard } from "./FacialLivenessCard";
-import { PassengerView, clientFallbackPlacesSearch } from "./PassengerView";
+import { PassengerView, clientFallbackPlacesSearch, clientReverseGeocode } from "./PassengerView";
 import type { GpsStatus, MapPoint } from "./PassengerView";
 import { ProDriverView } from "./ProDriverView";
 import { api, clearAccessToken, getAccessToken } from "./api";
@@ -33,6 +33,8 @@ const FALLBACK_TILE_URL = [
   "{z}/{x}/{y}.png"
 ].join("/");
 
+void FacialLivenessCard;
+
 export function App() {
   const mapContainerRef = useRef<HTMLDivElement | null>(null);
   const leafletMapRef = useRef<any>(null);
@@ -53,7 +55,7 @@ export function App() {
   const [originAddrSuggestions, setOriginAddrSuggestions] = useState<PlaceAutocompleteSuggestion[]>([]);
   const [originAddrResults, setOriginAddrResults] = useState<PlaceCandidate[]>([]);
   const [searchingOriginAddr, setSearchingOriginAddr] = useState<boolean>(false);
-  const originAddrSessionRef = useRef<string>(`orig_${Date.now()}_mx`);
+  const lastRevAtRef = useRef<number>(0);
   const originAddrDebRef = useRef<number | null>(null);
   const [gpsStatus, setGpsStatus] = useState<GpsStatus>("locating");
   const [mapPickTarget, setMapPickTarget] = useState<"origin" | "destination">("destination");
@@ -190,6 +192,14 @@ export function App() {
     }
   }, [user?.id]);
 
+  useEffect(() => {
+    if (user) {
+      try {
+        window.RutaNative?.ensureBackgroundActive?.();
+      } catch {}
+    }
+  }, [user?.id]);
+
   const applyGpsCoordinates = async (lat: number, lng: number, accuracyMeters: number | null) => {
     setGpsStatus("locked");
     setOriginConfirmed(true);
@@ -202,13 +212,15 @@ export function App() {
     });
     leafletMapRef.current?.setView([lat, lng], 16);
 
-    const rev = await api.reverseGeocode(lat, lng).catch(() => null);
-    if (rev?.label) {
+    let resolvedLabel = (await api.reverseGeocode(lat, lng).catch(() => null))?.label || "";
+    if (!resolvedLabel || resolvedLabel.startsWith("Ubicación seleccionada")) {
+      resolvedLabel = (await clientReverseGeocode(lat, lng).catch(() => null)) || "";
+    }
+    if (resolvedLabel) {
+      lastRevAtRef.current = Date.now();
       setOrigin((prev) =>
-        prev.source === "gps" &&
-        Math.abs(prev.lat - lat) < 0.0001 &&
-        Math.abs(prev.lng - lng) < 0.0001
-          ? { ...prev, label: rev.label }
+        prev.source === "gps"
+          ? { ...prev, label: resolvedLabel }
           : prev
       );
     }
@@ -249,7 +261,7 @@ export function App() {
       setSearchingOriginAddr(true);
       try {
         const res = await api
-          .autocompletePlaces(q, originAddrSessionRef.current, { latitude: origin.lat, longitude: origin.lng })
+          .autocompletePlaces(q, undefined, { latitude: origin.lat, longitude: origin.lng })
           .catch(() => ({ suggestions: [] as PlaceAutocompleteSuggestion[] }));
         if (res.suggestions && res.suggestions.length > 0) {
           setOriginAddrSuggestions(res.suggestions);
@@ -284,8 +296,7 @@ export function App() {
   const handlePickOriginAddrSuggestion = async (s: PlaceAutocompleteSuggestion) => {
     setSearchingOriginAddr(true);
     try {
-      const res = await api.getPlaceDetails(s.placeId, originAddrSessionRef.current);
-      originAddrSessionRef.current = `orig_${Date.now()}_mx`;
+      const res = await api.getPlaceDetails(s.placeId);
       const p = res.place;
       const lbl = p.address && !p.address.includes(p.name) ? `${p.name}, ${p.address}` : p.address || p.name;
       applyManualOriginPoint(p.location.latitude, p.location.longitude, lbl || s.fullText);
@@ -415,11 +426,30 @@ export function App() {
     window.__onRutaNativeLocation = (lat: number, lng: number, accuracyMeters?: number) => {
       const acc = typeof accuracyMeters === "number" && accuracyMeters > 0 ? accuracyMeters : null;
       setGpsStatus("locked");
-      setOrigin((prev) =>
-        prev.source === "gps" || prev.source === "default"
-          ? { ...prev, lat, lng, accuracyMeters: acc ?? prev.accuracyMeters, source: "gps" }
-          : prev
-      );
+      let needsReverse = false;
+      setOrigin((prev) => {
+        if (prev.source !== "gps" && prev.source !== "default") return prev;
+        const moved = Math.abs(prev.lat - lat) > 0.00025 || Math.abs(prev.lng - lng) > 0.00025;
+        if (
+          prev.source === "default" ||
+          prev.label.startsWith("Mi ubicación actual") ||
+          prev.label.startsWith("San Bernabé") ||
+          (moved && Date.now() - lastRevAtRef.current > 8000)
+        ) {
+          needsReverse = true;
+        }
+        return { ...prev, lat, lng, accuracyMeters: acc ?? prev.accuracyMeters, source: "gps" };
+      });
+      if (needsReverse) {
+        lastRevAtRef.current = Date.now();
+        void (async () => {
+          const r1 = (await api.reverseGeocode(lat, lng).catch(() => null))?.label || "";
+          const lbl = r1 && !r1.startsWith("Ubicación seleccionada") ? r1 : (await clientReverseGeocode(lat, lng).catch(() => null)) || "";
+          if (lbl) {
+            setOrigin((prev) => (prev.source === "gps" ? { ...prev, label: lbl } : prev));
+          }
+        })();
+      }
     };
 
     return () => {
@@ -629,7 +659,6 @@ export function App() {
         </div>
       ) : showAdminPanel ? (
         <div style={{ display: "grid", gap: 12 }}>
-          <FacialLivenessCard mode="preview" onToast={showToast} />
           <AdminPanel
             onOpenSecurePreview={(src, title, expiresNote) =>
               setSecurePreview({ src, title, expiresNote })
@@ -813,6 +842,7 @@ export function App() {
 
           {visiblePublicUser.role === "passenger" ? (
             <PassengerView
+              onOpenOriginSearch={() => { setOriginMenuOpen(false); setOriginSearchOpen(true); }}
               user={visiblePublicUser}
               origin={origin}
               originConfirmed={originConfirmed}
@@ -837,7 +867,6 @@ export function App() {
             />
           ) : (
             <div style={{ display: "grid", gap: 12 }}>
-              <FacialLivenessCard mode="driver" onToast={showToast} />
               <ProDriverView
                 user={visiblePublicUser}
                 driverGps={gpsStatus === "locked" ? { lat: origin.lat, lng: origin.lng } : null}
