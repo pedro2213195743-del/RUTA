@@ -101,7 +101,9 @@ export function LiveCameraModal({
   onClose: () => void;
 }) {
   const videoRef = useRef<HTMLVideoElement | null>(null);
+  const galleryRef = useRef<HTMLInputElement | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
+  const [useFront, setUseFront] = useState(frontCamera);
   const [camErr, setCamErr] = useState("");
   const [ready, setReady] = useState(false);
 
@@ -110,7 +112,7 @@ export function LiveCameraModal({
     streamRef.current = null;
   };
 
-  const startCam = async () => {
+  const startCam = async (frontFlag: boolean) => {
     setCamErr("");
     setReady(false);
     stopCam();
@@ -122,7 +124,7 @@ export function LiveCameraModal({
       try {
         st = await navigator.mediaDevices.getUserMedia({
           video: {
-            facingMode: frontCamera ? { ideal: "user" } : { ideal: "environment" },
+            facingMode: frontFlag ? { ideal: "user" } : { ideal: "environment" },
             width: { ideal: 1280 },
             height: { ideal: 720 }
           },
@@ -147,10 +149,10 @@ export function LiveCameraModal({
             setCamErr(err || "No se pudo capturar la imagen con la cámara.");
           }
         };
-        window.RutaCamera.captureLiveOnly(frontCamera);
+        window.RutaCamera.captureLiveOnly(frontFlag);
         return;
       }
-      setCamErr("Permite el acceso a la cámara o selecciona una fotografía nítida de tu INE.");
+      setCamErr("Permite el acceso a la cámara o elige una foto desde tu galería.");
     }
   };
 
@@ -160,7 +162,7 @@ export function LiveCameraModal({
     } catch {
       // Ignore
     }
-    void startCam();
+    void startCam(useFront);
     return () => {
       stopCam();
       try {
@@ -169,7 +171,7 @@ export function LiveCameraModal({
         // Ignore
       }
     };
-  }, [frontCamera]);
+  }, [useFront]);
 
   const snap = () => {
     const v = videoRef.current;
@@ -196,9 +198,19 @@ export function LiveCameraModal({
   return (
     <div className="zoomBackdrop" role="dialog" aria-modal="true">
       <div className="camBox" style={{ width: "100%", maxWidth: 380 }}>
-        <div style={{ fontWeight: 900, fontSize: 15 }}>{title}</div>
+        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8 }}>
+          <div style={{ fontWeight: 900, fontSize: 15, textAlign: "left" }}>{title}</div>
+          <button
+            type="button"
+            className="ghostBtn"
+            style={{ padding: "5px 9px", fontSize: 11.5 }}
+            onClick={() => setUseFront((p) => !p)}
+          >
+            🔄 Cambiar lente
+          </button>
+        </div>
         <div style={{ fontSize: 12, color: "#cbd5e1" }}>
-          Enfoca tu identificación oficial completa, legible y sin reflejos. Se enviará cifrada al almacenamiento privado.
+          Enfoca el documento completo, legible y sin reflejos, o súbelo desde tu galería.
         </div>
         <div className="camViewport cardRatio">
           <video
@@ -206,11 +218,26 @@ export function LiveCameraModal({
             autoPlay
             playsInline
             muted
-            className="camVideo"
+            className={useFront ? "camVideo mirror" : "camVideo"}
             onLoadedMetadata={() => setReady(true)}
           />
           <div className="camGuideRect" />
         </div>
+        <input
+          ref={galleryRef}
+          type="file"
+          accept="image/*"
+          style={{ display: "none" }}
+          onChange={(e) => {
+            const f = e.target.files?.[0];
+            if (f) {
+              stopCam();
+              onCaptureFile(f);
+              onClose();
+            }
+            e.target.value = "";
+          }}
+        />
         {camErr && (
           <div style={{ fontSize: 12, color: "#fca5a5", fontWeight: 700 }}>
             {camErr}
@@ -219,14 +246,14 @@ export function LiveCameraModal({
                 type="button"
                 className="ghostBtn"
                 style={{ marginTop: 6, width: "100%" }}
-                onClick={() => window.RutaCamera?.captureLiveOnly?.(frontCamera)}
+                onClick={() => window.RutaCamera?.captureLiveOnly?.(useFront)}
               >
-                Abrir cámara nativa
+                📷 Abrir cámara del teléfono
               </button>
             )}
           </div>
         )}
-        <div className="navGrid">
+        <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr 1.2fr", gap: 6 }}>
           <button
             type="button"
             className="ghostBtn"
@@ -239,12 +266,19 @@ export function LiveCameraModal({
           </button>
           <button
             type="button"
+            className="ghostBtn"
+            onClick={() => galleryRef.current?.click()}
+          >
+            🖼️ Galería
+          </button>
+          <button
+            type="button"
             className="btnPrimary"
             style={{ height: 42 }}
             disabled={!ready}
             onClick={snap}
           >
-            Capturar INE
+            📷 Tomar foto
           </button>
         </div>
       </div>
@@ -294,7 +328,7 @@ export function IneUploadSlot({
       <input
         ref={fileRef}
         type="file"
-        accept="image/jpeg,image/png,image/heic"
+        accept="image/*"
         style={{ display: "none" }}
         onChange={(e) => {
           const f = e.target.files?.[0];
@@ -306,11 +340,11 @@ export function IneUploadSlot({
         <button
           type="button"
           className="ghostBtn"
-          style={{ padding: "7px 4px", fontSize: 11.5 }}
+          style={{ padding: "7px 4px", fontSize: 11.5, background: "#0f172a", color: "#ffffff", borderColor: "#0f172a" }}
           disabled={uploading}
           onClick={onOpenCamera}
         >
-          Cámara
+          📷 Tomar foto
         </button>
         <button
           type="button"
@@ -319,7 +353,7 @@ export function IneUploadSlot({
           disabled={uploading}
           onClick={() => fileRef.current?.click()}
         >
-          Archivo
+          🖼️ Galería
         </button>
       </div>
     </div>
