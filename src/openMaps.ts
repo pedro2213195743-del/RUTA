@@ -464,14 +464,15 @@ async function searchMexicoPlaces(
       ? { latitude: rawCenter.latitude, longitude: rawCenter.longitude }
       : { latitude: 18.9692, longitude: -98.2481 };
 
-  const settled = await Promise.allSettled([
-    searchArcGis(origFetch, coreQ, center, 0.15),
-    coreQ !== q ? searchArcGis(origFetch, q, center, 0.15) : Promise.resolve([]),
-    searchNominatim(origFetch, coreQ, center, true),
-    searchPhoton(origFetch, coreQ, center),
-    searchArcGis(origFetch, q, center, 0.48),
-    searchArcGis(origFetch, q, center, null)
-  ]);
+const settled = await Promise.allSettled([
+searchArcGis(origFetch, coreQ, center, 0.055),
+searchArcGis(origFetch, coreQ, center, 0.18),
+coreQ !== q ? searchArcGis(origFetch, q, center, 0.18) : Promise.resolve([]),
+searchNominatim(origFetch, coreQ, center, true),
+searchPhoton(origFetch, coreQ, center),
+searchArcGis(origFetch, q, center, 0.48),
+searchArcGis(origFetch, q, center, null)
+]);
 
   const combined: UnifiedHit[] = [];
   for (const s of settled) {
@@ -480,35 +481,40 @@ async function searchMexicoPlaces(
     }
   }
 
-  const scored = combined.map((it) => {
-    const dKm = haversineKm(center.latitude, center.longitude, it.lat, it.lng);
-    const nName = normText(it.name);
-    const nCol = normText(it.colonia);
-    const nAddr = normText(it.address);
-    let score = 0;
 
-    if (dKm <= 16) score += 115 - dKm * 3.8;
-    else if (dKm <= 45) score += 48 - dKm * 0.9;
-    else score -= Math.min(90, dKm * 0.12);
+const STOP_WORDS = new Set(["de", "del", "la", "las", "el", "los", "y", "en", "a", "col", "colonia"]);
+const qWords = normCore
+.split(/[^a-z0-9]+/)
+.filter((t) => t.length >= 2 && !STOP_WORDS.has(t));
+const activeWords = qWords.length > 0 ? qWords : [normCore];
 
-    const strippedName = stripColoniaPrefix(nName);
-    if (nCol && (nCol === normCore || nCol.includes(normCore))) {
-      score += explicitColonia ? 80 : 55;
-    }
-    if (strippedName === normCore) {
-      score += it.isSettlement ? 68 : 44;
-    } else if (strippedName.includes(normCore)) {
-      score += it.isSettlement ? 54 : 30;
-    } else if (nAddr.includes(normCore)) {
-      score += 20;
-    }
-    if (explicitColonia && it.isSettlement) {
-      score += 40;
-    }
-    return { it, score };
-  });
+const scored = combined.map((it) => {
+const dKm = haversineKm(center.latitude, center.longitude, it.lat, it.lng);
+const hay = normText(`${it.name} ${it.street} ${it.colonia} ${it.address}`);
+let matchedWords = 0;
+for (const tok of activeWords) {
+if (hay.includes(tok)) matchedWords += 1;
+}
+const colBonus = explicitColonia && it.isSettlement ? 1 : 0;
+const isLocalMetro = dKm <= 30 ? 1 : 0;
+return { it, dKm, matchedWords, colBonus, isLocalMetro };
+});
 
-  scored.sort((a, b) => b.score - a.score);
+scored.sort((a, b) => {
+const aHas = a.matchedWords > 0 ? 1 : 0;
+const bHas = b.matchedWords > 0 ? 1 : 0;
+if (aHas !== bHas) return bHas - aHas;
+
+if (a.isLocalMetro !== b.isLocalMetro) {
+if (a.isLocalMetro && a.matchedWords >= b.matchedWords) return -1;
+if (b.isLocalMetro && b.matchedWords >= a.matchedWords) return 1;
+}
+
+if (a.matchedWords !== b.matchedWords) return b.matchedWords - a.matchedWords;
+if (a.colBonus !== b.colBonus) return b.colBonus - a.colBonus;
+
+return a.dKm - b.dKm;
+});
 
   const seen = new Set<string>();
   const candidates: UnifiedHit[] = [];
