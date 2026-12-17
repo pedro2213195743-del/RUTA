@@ -160,7 +160,7 @@ export function AuthView({
           setPublicTab("signup_passenger");
         }
       }
-      setOtpNotice("Número telefónico verificado correctamente con OTP.");
+      setOtpNotice("");
     } catch (err: any) {
       setErrMsg(err?.message || "Código OTP incorrecto o expirado.");
     } finally {
@@ -428,9 +428,6 @@ export function AuthView({
 
       <div>
         <h2 style={{ fontSize: 19, fontWeight: 900 }}>Registro Biométrico Chofí</h2>
-        <p style={{ fontSize: 12.5, color: "#64748b", marginTop: 3, lineHeight: 1.4 }}>
-          Seguridad con verificación telefónica OTP y prueba de vida facial mínima de {MIN_BIOMETRIC_LIVENESS}%.
-        </p>
       </div>
 
       {sessionBanner && <div className="statusBanner warn">{sessionBanner}</div>}
@@ -483,16 +480,13 @@ export function AuthView({
             gap: 8
           }}
         >
-          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-            <label className="fieldLabel" htmlFor="ruta-public-phone" style={{ marginBottom: 0 }}>
-              2. Número telefónico verificado con OTP *
-            </label>
-            {isPhoneOtpVerified && (
+          {isPhoneOtpVerified && (
+            <div style={{ display: "flex", justifyContent: "flex-end", alignItems: "center" }}>
               <span style={{ fontSize: 11, fontWeight: 900, color: "#047857" }}>
                 ✅ Verificado
               </span>
-            )}
-          </div>
+            </div>
+          )}
 
           <div style={{ display: "flex", gap: 6 }}>
             <input
@@ -525,7 +519,7 @@ export function AuthView({
             </button>
           </div>
 
-          {otpNotice && (
+          {otpNotice && !isPhoneOtpVerified && (
             <div style={{ fontSize: 12, fontWeight: 800, color: "#047857" }}>{otpNotice}</div>
           )}
 
@@ -590,18 +584,7 @@ export function AuthView({
             )}
             <div style={{ minWidth: 0 }}>
               <div style={{ fontSize: 12.5, fontWeight: 900, color: "#0f172a" }}>
-                3. Fotografía biométrica con prueba de vida *
-              </div>
-              <div
-                style={{
-                  fontSize: 11.5,
-                  fontWeight: 700,
-                  color: livenessScore >= MIN_BIOMETRIC_LIVENESS ? "#047857" : "#475569"
-                }}
-              >
-                {livenessScore >= MIN_BIOMETRIC_LIVENESS
-                  ? `✅ Aprobada con ${livenessScore}% de exactitud (mín. ${MIN_BIOMETRIC_LIVENESS}%)`
-                  : `Cámara frontal en vivo · Exactitud mínima ${MIN_BIOMETRIC_LIVENESS}%`}
+                3. Fotografía biométrica con prueba de vida
               </div>
             </div>
           </div>
