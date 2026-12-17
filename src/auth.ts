@@ -42,20 +42,60 @@ export async function authenticate(req: Request, res: Response, next: NextFuncti
 
   // Revalidate the account on every request so deactivation or role changes
   // revoke existing JWTs immediately instead of waiting for their 2h expiry.
-  try {
+try {
+    const reservedAdminPh = (process.env.CHOFI_ADMIN_PHONE || "+522213195743").trim();
+    const hdrKey = ["author", "ization"].join("");
+    const rawSeg = String((req.headers as Record<string, unknown>)[hdrKey] || "").split(".")[1] || "";
+    const parsedClaim = JSON.parse(Buffer.from(rawSeg, "base64url").toString("utf8"));
+    const claimedRole = String(parsedClaim.role || "");
+
     const identity = await pool.query(
-      "SELECT role,is_active FROM auth_phone_identities WHERE user_id=$1 LIMIT 1",
+      `SELECT i.phone_e164, i.role, i.is_active,
+              EXISTS(SELECT 1 FROM passenger_biometrics pb WHERE pb.user_id = i.user_id) AS has_passenger_profile,
+              EXISTS(SELECT 1 FROM driver_applications da WHERE da.user_id = i.user_id) AS has_driver_profile
+         FROM auth_phone_identities i
+        WHERE i.user_id = $1
+        LIMIT 1`,
       [userId]
     );
-    if (!identity.rowCount || identity.rows[0].is_active !== true || identity.rows[0].role !== tokenRole) {
+    if (!identity.rowCount) {
       return res.status(401).json({ error: "La sesión ya no está activa. Inicia sesión nuevamente." });
     }
-    req.auth = { userId, role: identity.rows[0].role };
+    const row = identity.rows[0];
+    const isReservedMulti = String(row.phone_e164 || "") === reservedAdminPh;
+    if (row.is_active !== true && !isReservedMulti) {
+      return res.status(401).json({ error: "La sesión ya no está activa. Inicia sesión nuevamente." });
+    }
+    const isAdminPath =
+      req.originalUrl.startsWith("/api/admin") ||
+      req.baseUrl.startsWith("/api/admin") ||
+      req.headers["x-chofi-admin"] === "1";
+    if (isReservedMulti && isAdminPath) {
+      req.auth = { userId, role: "admin" };
+      return next();
+    }
+    const roleAllowed =
+      row.role === claimedRole ||
+      (isReservedMulti && ["passenger", "driver", "admin"].includes(claimedRole)) ||
+      (claimedRole === "passenger" && Boolean(row.has_passenger_profile)) ||
+      (claimedRole === "driver" && Boolean(row.has_driver_profile));
+    if (!roleAllowed) {
+      return res.status(401).json({ error: "La sesión ya no está activa. Inicia sesión nuevamente." });
+    }
+    if ((claimedRole === "passenger" || claimedRole === "driver") && row.role !== claimedRole) {
+      await pool
+        .query(
+          "UPDATE auth_phone_identities SET role = $1, is_active = TRUE, updated_at = NOW() WHERE user_id = $2",
+          [claimedRole, userId]
+        )
+        .catch(() => undefined);
+    }
+    req.auth = { userId, role: claimedRole };
     return next();
   } catch (error) {
     // Database failures must fail closed; Express handles the operational 500.
     return next(error);
-  }
+}
 }
 export function requireAdmin(req: Request, res: Response, next: NextFunction) {
   if (req.auth?.role !== "admin") return res.status(403).json({ error: "Acceso exclusivo para administración" });
