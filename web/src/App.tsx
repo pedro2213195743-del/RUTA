@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { AdminPanel } from "./AdminPanel";
 import { AuthView } from "./AuthView";
-import { Avatar, PhotoLightbox } from "./CameraBox";
+import { Avatar, LiveCameraModal, PhotoLightbox } from "./CameraBox";
 type SecurePreviewItem = { src: string; title: string; expiresNote?: string };
 import { FacialLivenessCard } from "./FacialLivenessCard";
 import { PassengerView, clientFallbackPlacesSearch, clientReverseGeocode } from "./PassengerView";
@@ -81,6 +81,10 @@ export function App() {
   const [activePolyline, setActivePolyline] = useState<string>("");
   const [peerLocation, setPeerLocation] = useState<{ lat: number; lng: number } | null>(null);
   const [securePreview, setSecurePreview] = useState<SecurePreviewItem | null>(null);
+  const [profilePhotoModalOpen, setProfilePhotoModalOpen] = useState<boolean>(false);
+  const [profileCameraOpen, setProfileCameraOpen] = useState<boolean>(false);
+  const [savingProfilePhoto, setSavingProfilePhoto] = useState<boolean>(false);
+  const profileGalleryRef = useRef<HTMLInputElement | null>(null);
 
   const [toast, setToast] = useState<{ ic: string; t: string; b: string } | null>(null);
   const toastTimerRef = useRef<number | null>(null);
@@ -662,6 +666,58 @@ export function App() {
     peerLocation?.lat,
     peerLocation?.lng
   ]);
+  const compressProfileFileToDataUrl = (file: File): Promise<string> =>
+    new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onerror = () => reject(new Error("No se pudo leer la imagen."));
+      reader.onload = () => {
+        const raw = String(reader.result || "");
+        const img = new Image();
+        img.onerror = () => resolve(raw);
+        img.onload = () => {
+          const maxSide = 820;
+          const scale = Math.min(1, maxSide / Math.max(img.width || 1, img.height || 1));
+          const w = Math.max(1, Math.round(img.width * scale));
+          const h = Math.max(1, Math.round(img.height * scale));
+          const canvas = document.createElement("canvas");
+          canvas.width = w;
+          canvas.height = h;
+          const ctx = canvas.getContext("2d");
+          if (!ctx) {
+            resolve(raw);
+            return;
+          }
+          ctx.drawImage(img, 0, 0, w, h);
+          resolve(canvas.toDataURL("image/jpeg", 0.86));
+        };
+        img.src = raw;
+      };
+      reader.readAsDataURL(file);
+    });
+
+  const handleSaveNewProfilePhoto = async (file: File) => {
+    setSavingProfilePhoto(true);
+    try {
+      const b64 = await compressProfileFileToDataUrl(file);
+      const res = await api.uploadProfilePhoto(b64);
+      const nextPhoto = res.photoDataUrl || b64;
+      setUser((prev) => {
+        if (!prev) return prev;
+        const updated = { ...prev, photoDataUrl: nextPhoto };
+        const activeJwt = getActiveSession();
+        if (activeJwt) {
+          saveAccountToPermanentVault(activeJwt, updated);
+        }
+        return updated;
+      });
+      setProfilePhotoModalOpen(false);
+      showToast("📸", "Fotografía actualizada", "Tu foto de perfil ya es visible en Pasajero y Conductor.");
+    } catch (err: any) {
+      showToast("⚠️", "No se pudo guardar la foto", err?.message || "Intenta con otra imagen.");
+    } finally {
+      setSavingProfilePhoto(false);
+    }
+  };
 
   const handleLogout = () => {
     const finalizeLogout = () => {
@@ -692,6 +748,80 @@ export function App() {
   return (
     <div className="appPage">
       <PhotoLightbox item={securePreview} onClose={() => setSecurePreview(null)} />
+      {profileCameraOpen && (
+        <LiveCameraModal
+          title="Tomar fotografía de perfil"
+          frontCamera={true}
+          fileName="perfil_chofi.jpg"
+          onCaptureFile={(file) => {
+            setProfileCameraOpen(false);
+            void handleSaveNewProfilePhoto(file);
+          }}
+          onClose={() => setProfileCameraOpen(false)}
+        />
+      )}
+
+      {profilePhotoModalOpen && headerUser && (
+        <div
+          className="zoomBackdrop"
+          role="dialog"
+          aria-modal="true"
+          onClick={() => !savingProfilePhoto && setProfilePhotoModalOpen(false)}
+        >
+          <div
+            className="card"
+            style={{ width: "min(92vw, 360px)", display: "grid", gap: 12, textAlign: "center" }}
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div style={{ fontWeight: 900, fontSize: 15.5, color: "#0f172a" }}>
+              Fotografía de {headerUser.role === "driver" ? "Conductor" : "Pasajero"}
+            </div>
+            <div style={{ display: "flex", justifyContent: "center" }}>
+              <Avatar name={headerUser.fullName} photoUrl={headerUser.photoDataUrl} size={112} />
+            </div>
+            <div style={{ fontSize: 13, fontWeight: 800, color: "#334155" }}>{headerUser.fullName}</div>
+            <input
+              ref={profileGalleryRef}
+              type="file"
+              accept="image/*"
+              style={{ display: "none" }}
+              onChange={(e) => {
+                const f = e.target.files?.[0];
+                e.target.value = "";
+                if (f) void handleSaveNewProfilePhoto(f);
+              }}
+            />
+            <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8 }}>
+              <button
+                type="button"
+                className="btnPrimary"
+                style={{ height: 42, fontSize: 12.5 }}
+                disabled={savingProfilePhoto}
+                onClick={() => setProfileCameraOpen(true)}
+              >
+                📷 Tomar foto
+              </button>
+              <button
+                type="button"
+                className="btnDark"
+                style={{ height: 42, fontSize: 12.5 }}
+                disabled={savingProfilePhoto}
+                onClick={() => profileGalleryRef.current?.click()}
+              >
+                🖼️ Galería
+              </button>
+            </div>
+            <button
+              type="button"
+              className="ghostBtn"
+              disabled={savingProfilePhoto}
+              onClick={() => setProfilePhotoModalOpen(false)}
+            >
+              {savingProfilePhoto ? "Guardando foto…" : "Cerrar"}
+            </button>
+          </div>
+        </div>
+      )}
 
       {toast && (
         <div className="toastCard" role="status" aria-live="polite">
@@ -709,7 +839,7 @@ export function App() {
       <header className={headerUser ? "topBar" : "topBar guestMode"}>
         <div className="brandRow">
           {headerUser ? (
-            <Avatar name={headerUser.fullName} size={38} />
+            <Avatar name={headerUser.fullName} photoUrl={headerUser.photoDataUrl} size={42} showCameraBadge title="Ver o cambiar mi fotografía" onClick={() => setProfilePhotoModalOpen(true)} />
           ) : (
             <div className="brandLogo">
               <svg
@@ -970,6 +1100,7 @@ export function App() {
 
           {visiblePublicUser.role === "passenger" ? (
             <PassengerView
+              onPreviewPhoto={(src, title) => setSecurePreview({ src, title })}
               onOpenOriginSearch={() => {
                 setOriginMenuOpen(false);
                 setOriginSearchOpen(true);
@@ -999,6 +1130,7 @@ export function App() {
           ) : (
             <div style={{ display: "grid", gap: 12 }}>
               <ProDriverView
+              onPreviewPhoto={(src, title) => setSecurePreview({ src, title })}
                 user={visiblePublicUser}
                 driverGps={gpsStatus === "locked" ? { lat: origin.lat, lng: origin.lng } : null}
                 onActivePolylineChange={setActivePolyline}
