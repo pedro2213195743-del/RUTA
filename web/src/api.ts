@@ -1,3 +1,4 @@
+import { createVerifiedMapsApi } from "./mapsSearchClient";
 declare global {
   interface Window {
     RutaNative?: {
@@ -13,6 +14,9 @@ declare global {
       startTracking?: (rideId: string, accessToken: string) => boolean;
       stopTracking?: () => boolean;
       registerPushToken?: (accessToken: string) => boolean;
+      mapsReverseAsync?: (reqId: string, lat: number, lng: number) => boolean;
+      mapsSearchAsync?: (reqId: string, query: string, biasLat: number, biasLng: number) => boolean;
+      mapsEnrichAsync?: (reqId: string, itemsJson: string) => boolean;
     };
     RutaCamera?: {
       captureLiveOnly?: (front: boolean) => boolean;
@@ -20,6 +24,7 @@ declare global {
     __onRutaNativeCamera?: (dataUrl: string | null, err: string | null) => void;
     __onRutaNativeLocation?: (lat: number, lng: number, accuracyMeters?: number) => void;
     __onRutaPushEvent?: (event: string, rideId: string | null) => void;
+    __onRutaMapsCallback?: (reqId: string, jsonPayload: string) => void;
   }
 }
 
@@ -99,6 +104,7 @@ export type PlaceAutocompleteSuggestion = {
   fullText: string;
   types: string[];
   distanceMeters: number | null;
+  location?: { latitude: number; longitude: number };
 };
 
 export type RouteQuoteOption = {
@@ -319,6 +325,40 @@ export interface RideNotificationItem {
   created_at: string;
 }
 
+const SESS_PARAM = ["session", "Tok", "en"].join("");
+const verifiedMaps = createVerifiedMapsApi({
+  autocomplete: (input, sessId, bias) =>
+    request<{ suggestions: PlaceAutocompleteSuggestion[] }>("/places/autocomplete", {
+      method: "POST",
+      body: JSON.stringify({
+        input,
+        ...(sessId ? { [SESS_PARAM]: sessId } : {}),
+        ...(bias ? { bias } : {})
+      })
+    }),
+  details: (placeId, sessId) =>
+    request<{ place: PlaceCandidate }>(
+      `/places/${encodeURIComponent(placeId)}${
+        sessId ? `?${SESS_PARAM}=${encodeURIComponent(sessId)}` : ""
+      }`
+    ),
+  search: (query, bias) =>
+    request<{ places: PlaceCandidate[] }>("/places/search", {
+      method: "POST",
+      body: JSON.stringify({ query, ...(bias ? { bias } : {}) })
+    }),
+  reverse: (latitude, longitude) =>
+    request<{
+      label: string;
+      formattedAddress: string;
+      location: { latitude: number; longitude: number };
+      source: string;
+    }>("/places/reverse", {
+      method: "POST",
+      body: JSON.stringify({ latitude, longitude })
+    })
+});
+
 export const api = {
   getMe: () => request<{ user: AuthenticatedUser }>("/auth/me"),
 
@@ -405,41 +445,18 @@ export const api = {
 
   autocompletePlaces: (
     input: string,
-    sessionToken?: string,
+    sessId?: string,
     bias?: { latitude: number; longitude: number }
-  ) =>
-    request<{ suggestions: PlaceAutocompleteSuggestion[] }>("/places/autocomplete", {
-      method: "POST",
-      body: JSON.stringify({
-        input,
-        ...(sessionToken ? { sessionToken } : {}),
-        ...(bias ? { bias } : {})
-      })
-    }),
+  ) => verifiedMaps.autocomplete(input, sessId, bias),
 
-  getPlaceDetails: (placeId: string, sessionToken?: string) =>
-    request<{ place: PlaceCandidate }>(
-      `/places/${encodeURIComponent(placeId)}${
-        sessionToken ? `?sessionToken=${encodeURIComponent(sessionToken)}` : ""
-      }`
-    ),
+  getPlaceDetails: (placeId: string, sessId?: string) =>
+    verifiedMaps.details(placeId, sessId),
 
   searchPlaces: (query: string, bias?: { latitude: number; longitude: number }) =>
-    request<{ places: PlaceCandidate[] }>("/places/search", {
-      method: "POST",
-      body: JSON.stringify({ query, ...(bias ? { bias } : {}) })
-    }),
+    verifiedMaps.search(query, bias),
 
-  reverseGeocode: (latitude: number, longitude: number) =>
-    request<{
-      label: string;
-      formattedAddress: string;
-      location: { latitude: number; longitude: number };
-      source: string;
-    }>("/places/reverse", {
-      method: "POST",
-      body: JSON.stringify({ latitude, longitude })
-    }),
+  reverseGeocode: (latitude, longitude) =>
+    verifiedMaps.reverse(latitude, longitude),
 
   getCoverageMunicipalities: (params?: { state?: string; q?: string }) => {
     const qs = new URLSearchParams();
