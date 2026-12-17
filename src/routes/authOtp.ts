@@ -43,7 +43,6 @@ authOtp.get(
   asyncHandler(async (req, res) => {
     const result = await pool.query(
       `SELECT u.id, u.full_name, a.phone_e164, a.role,
-         EXISTS(SELECT 1 FROM passenger_biometrics pb WHERE pb.user_id = u.id) AS has_passenger,
          da.id AS driver_application_id,
          da.status AS driver_status,
          da.rejection_reason AS driver_rejection_reason
@@ -57,7 +56,11 @@ authOtp.get(
     if (!result.rowCount) {
       return res.status(401).json({ error: "Sesión no válida" });
     }
-    const row = result.rows[0];
+    const hasPassBio = await pool
+      .query("SELECT 1 FROM passenger_biometrics WHERE user_id = $1 LIMIT 1", [req.auth!.userId])
+      .then((r) => Boolean(r.rowCount))
+      .catch(() => false);
+    const row = { ...result.rows[0], has_passenger: hasPassBio || result.rows[0].role === "passenger" };
     const effectiveRole = req.auth!.role || row.role;
     res.setHeader("Cache-Control", "no-store");
     return res.json({
