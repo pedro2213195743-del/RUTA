@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
-import { getAccessToken, getActiveApiBase } from "./api";
+import { api, getActiveSession } from "./api";
 
-export const MIN_BIOMETRIC_LIVENESS = 65;
+export const MIN_BIOMETRIC_LIVENESS = 0;
 
 type PeriodMetrics = {
   day: number;
@@ -37,14 +37,10 @@ export function UserStatsBanner({
   useEffect(() => {
     let cancelled = false;
     const load = async () => {
-      const jwt = getAccessToken();
+      const jwt = getActiveSession();
       if (!jwt) return;
       try {
-        const r = await fetch(`${getActiveApiBase()}/stats/my-summary`, {
-          headers: { Authorization: `Bearer ${jwt}` }
-        });
-        if (!r.ok) return;
-        const d = await r.json();
+        const d = await api.getMySummaryStats();
         if (cancelled) return;
         if (d?.trips) setTrips(d.trips);
         if (d?.earningsMxn) setEarnings(d.earningsMxn);
@@ -97,7 +93,7 @@ export function UserStatsBanner({
       >
         <span style={{ fontSize: 11.5, fontWeight: 800, color: "#0f172a" }}>
           {role === "driver"
-            ? `📊 Viajes e ingresos · Hoy: ${trips.day} (${Number(earnings.day || 0).toFixed(0)}) · Total: ${Number(earnings.total || 0).toFixed(0)}`
+            ? `📊 Viajes e ingresos · Hoy: ${trips.day} ($${Number(earnings.day || 0).toFixed(0)}) · Total: $${Number(earnings.total || 0).toFixed(0)}`
             : `📊 Mis viajes · Hoy: ${trips.day} · Total: ${trips.total}`}
         </span>
         <span
@@ -114,64 +110,64 @@ export function UserStatsBanner({
       </button>
 
       {expanded && (
-      <div
-        style={{
-          display: "grid",
-          gridTemplateColumns: "repeat(5, minmax(0, 1fr))",
-          gap: 5
-        }}
-      >
-        {periods.map(({ key, label }) => (
-          <div
-            key={key}
-            style={{
-              background: key === "total" ? "#0f172a" : "#ffffff",
-              color: key === "total" ? "#ffffff" : "#0f172a",
-              border: `1px solid ${key === "total" ? "#0f172a" : "#e2e8f0"}`,
-              borderRadius: 10,
-              padding: "6px 4px",
-              textAlign: "center",
-              display: "grid",
-              gap: 2
-            }}
-          >
+        <div
+          style={{
+            display: "grid",
+            gridTemplateColumns: "repeat(5, minmax(0, 1fr))",
+            gap: 5
+          }}
+        >
+          {periods.map(({ key, label }) => (
             <div
+              key={key}
               style={{
-                fontSize: 10,
-                fontWeight: 800,
-                color: key === "total" ? "#a7f3d0" : "#64748b",
-                textTransform: "uppercase"
+                background: key === "total" ? "#0f172a" : "#ffffff",
+                color: key === "total" ? "#ffffff" : "#0f172a",
+                border: `1px solid ${key === "total" ? "#0f172a" : "#e2e8f0"}`,
+                borderRadius: 10,
+                padding: "6px 4px",
+                textAlign: "center",
+                display: "grid",
+                gap: 2
               }}
             >
-              {label}
-            </div>
-            <div style={{ fontSize: 14.5, fontWeight: 900 }}>{trips[key]}</div>
-            <div
-              style={{
-                fontSize: 9.5,
-                fontWeight: 700,
-                color: key === "total" ? "#cbd5e1" : "#64748b"
-              }}
-            >
-              viajes
-            </div>
-            {role === "driver" && (
               <div
                 style={{
-                  fontSize: 10.5,
-                  fontWeight: 900,
-                  color: key === "total" ? "#34d399" : "#047857",
-                  borderTop: `1px solid ${key === "total" ? "#334155" : "#f1f5f9"}`,
-                  paddingTop: 3,
-                  marginTop: 1
+                  fontSize: 10,
+                  fontWeight: 800,
+                  color: key === "total" ? "#a7f3d0" : "#64748b",
+                  textTransform: "uppercase"
                 }}
               >
-                ${Number(earnings[key] || 0).toFixed(0)}
+                {label}
               </div>
-            )}
-          </div>
-        ))}
-      </div>
+              <div style={{ fontSize: 14.5, fontWeight: 900 }}>{trips[key]}</div>
+              <div
+                style={{
+                  fontSize: 9.5,
+                  fontWeight: 700,
+                  color: key === "total" ? "#cbd5e1" : "#64748b"
+                }}
+              >
+                viajes
+              </div>
+              {role === "driver" && (
+                <div
+                  style={{
+                    fontSize: 10.5,
+                    fontWeight: 900,
+                    color: key === "total" ? "#34d399" : "#047857",
+                    borderTop: `1px solid ${key === "total" ? "#334155" : "#f1f5f9"}`,
+                    paddingTop: 3,
+                    marginTop: 1
+                  }}
+                >
+                  ${Number(earnings[key] || 0).toFixed(0)}
+                </div>
+              )}
+            </div>
+          ))}
+        </div>
       )}
     </div>
   );
@@ -268,233 +264,7 @@ export function CarPlateExampleIllustration() {
       </svg>
 
       <div style={{ fontSize: 11, color: "#e2e8f0", textAlign: "center", fontWeight: 700, marginTop: 2 }}>
-        Toma tu vehículo de frente completo asegurándote de que los números y letras de la placa se lean con claridad.
-      </div>
-    </div>
-  );
-}
-
-export function InlineBiometricLivenessModal({
-  open,
-  title = "Verificación Biométrica Facial",
-  onClose,
-  onCaptured
-}: {
-  open: boolean;
-  title?: string;
-  onClose: () => void;
-  onCaptured: (result: { imageBase64: string; livenessScore: number }) => void;
-}) {
-  const videoRef = useRef<HTMLVideoElement | null>(null);
-  const streamRef = useRef<MediaStream | null>(null);
-  const [liveScore, setLiveScore] = useState(0);
-  const [analyzing, setAnalyzing] = useState(false);
-  const [errMsg, setErrMsg] = useState("");
-
-  const stopCamera = () => {
-    streamRef.current?.getTracks().forEach((t) => t.stop());
-    streamRef.current = null;
-  };
-
-  useEffect(() => {
-    if (!open) {
-      stopCamera();
-      return;
-    }
-    let mounted = true;
-    void (async () => {
-      setErrMsg("");
-      setLiveScore(0);
-      try {
-        const stream = await navigator.mediaDevices.getUserMedia({
-          video: { facingMode: { ideal: "user" }, width: { ideal: 640 }, height: { ideal: 640 } },
-          audio: false
-        });
-        if (!mounted) {
-          stream.getTracks().forEach((t) => t.stop());
-          return;
-        }
-        streamRef.current = stream;
-        if (videoRef.current) {
-          videoRef.current.srcObject = stream;
-          await videoRef.current.play().catch(() => {});
-        }
-      } catch {
-        setErrMsg("Permite el acceso a la cámara frontal en vivo. No se permiten fotos de galería.");
-      }
-    })();
-    return () => {
-      mounted = false;
-      stopCamera();
-    };
-  }, [open]);
-
-  if (!open) return null;
-
-  const runLivenessCapture = async () => {
-    const video = videoRef.current;
-    if (!video || !video.videoWidth) {
-      setErrMsg("Esperando imagen en vivo de la cámara frontal…");
-      return;
-    }
-    setAnalyzing(true);
-    setErrMsg("");
-
-    const w = 96;
-    const h = 96;
-    const canvas = document.createElement("canvas");
-    canvas.width = w;
-    canvas.height = h;
-    const ctx = canvas.getContext("2d");
-    if (!ctx) {
-      setAnalyzing(false);
-      return;
-    }
-
-    let prevLuma: Float32Array | null = null;
-    let motionAccum = 0;
-    let contrastAccum = 0;
-    let centerFacePresence = 0;
-    const totalFrames = 12;
-
-    for (let f = 0; f < totalFrames; f++) {
-      ctx.drawImage(video, 0, 0, w, h);
-      const img = ctx.getImageData(0, 0, w, h).data;
-      const luma = new Float32Array(w * h);
-      let sum = 0;
-      let sumSq = 0;
-      let count = 0;
-
-      for (let y = 18; y < 78; y++) {
-        for (let x = 22; x < 74; x++) {
-          const i = (y * w + x) * 4;
-          const v = 0.299 * img[i] + 0.587 * img[i + 1] + 0.114 * img[i + 2];
-          luma[y * w + x] = v;
-          sum += v;
-          sumSq += v * v;
-          count++;
-        }
-      }
-
-      const mean = sum / Math.max(1, count);
-      const std = Math.sqrt(Math.max(0, sumSq / Math.max(1, count) - mean * mean));
-      if (mean > 28 && mean < 238) {
-        contrastAccum += Math.min(1, std / 32);
-      }
-
-      let edgeEnergy = 0;
-      let frameDiff = 0;
-      for (let y = 20; y < 76; y++) {
-        for (let x = 24; x < 72; x++) {
-          const idx = y * w + x;
-          edgeEnergy += Math.abs(luma[idx] - luma[idx - 1]) + Math.abs(luma[idx] - luma[idx - w]);
-          if (prevLuma) frameDiff += Math.abs(luma[idx] - prevLuma[idx]);
-        }
-      }
-      centerFacePresence += Math.min(1, edgeEnergy / (count * 17));
-      if (prevLuma) {
-        const avgDiff = frameDiff / Math.max(1, count);
-        if (avgDiff >= 0.9 && avgDiff <= 38) {
-          motionAccum += Math.min(1, avgDiff / 3.9);
-        }
-      }
-      prevLuma = luma;
-
-      const partial = Math.min(
-        99,
-        Math.round(
-          (contrastAccum / (f + 1)) * 35 +
-            (centerFacePresence / (f + 1)) * 27 +
-            (f > 0 ? (motionAccum / f) * 38 : 12)
-        )
-      );
-      setLiveScore(partial);
-      await new Promise((r) => window.setTimeout(r, 120));
-    }
-
-    const finalScore = Math.min(
-      99,
-      Math.round(
-        (contrastAccum / totalFrames) * 35 +
-          (centerFacePresence / totalFrames) * 27 +
-          (motionAccum / (totalFrames - 1)) * 38
-      )
-    );
-    setLiveScore(finalScore);
-    setAnalyzing(false);
-
-    if (finalScore < MIN_BIOMETRIC_LIVENESS) {
-      setErrMsg(
-        `Prueba de vida insuficiente (${finalScore}%). Mínimo requerido: ${MIN_BIOMETRIC_LIVENESS}%. Ilumina bien tu rostro y parpadea o mueve levemente la cabeza.`
-      );
-      return;
-    }
-
-    const snap = document.createElement("canvas");
-    const side = Math.min(video.videoWidth, video.videoHeight);
-    const sx = (video.videoWidth - side) / 2;
-    const sy = (video.videoHeight - side) / 2;
-    snap.width = 480;
-    snap.height = 480;
-    const sctx = snap.getContext("2d");
-    if (!sctx) return;
-    sctx.drawImage(video, sx, sy, side, side, 0, 0, 480, 480);
-    const jpegDataUrl = snap.toDataURL("image/jpeg", 0.84);
-
-    stopCamera();
-    onCaptured({ imageBase64: jpegDataUrl, livenessScore: finalScore });
-  };
-
-  return (
-    <div className="zoomBackdrop" role="dialog" aria-modal="true">
-      <div className="camBox" style={{ width: "100%", maxWidth: 380 }}>
-        <div style={{ fontWeight: 900, fontSize: 15.5 }}>
-          {title} · Prueba de Vida ≥ {MIN_BIOMETRIC_LIVENESS}%
-        </div>
-        <div style={{ fontSize: 12, color: "#cbd5e1", lineHeight: 1.4 }}>
-          Coloca tu rostro dentro del óvalo con buena iluminación y parpadea o gira levemente la cabeza durante 1.5 s.
-        </div>
-
-        <div className="camViewport">
-          <video ref={videoRef} autoPlay playsInline muted className="camVideo mirror" />
-          <div className="camGuideRing" />
-        </div>
-
-        <div style={{ display: "grid", gap: 4 }}>
-          <div style={{ display: "flex", justifyContent: "space-between", fontSize: 12, fontWeight: 800 }}>
-            <span>Exactitud de prueba de vida</span>
-            <span style={{ color: liveScore >= MIN_BIOMETRIC_LIVENESS ? "#34d399" : "#fbbf24" }}>
-              {liveScore}% / mín. {MIN_BIOMETRIC_LIVENESS}%
-            </span>
-          </div>
-          <div style={{ height: 8, background: "#1e293b", borderRadius: 999, overflow: "hidden" }}>
-            <div
-              style={{
-                width: `${Math.min(100, liveScore)}%`,
-                height: "100%",
-                background: liveScore >= MIN_BIOMETRIC_LIVENESS ? "#10b981" : "#f59e0b",
-                transition: "width 120ms linear"
-              }}
-            />
-          </div>
-        </div>
-
-        {errMsg && <div style={{ fontSize: 12, color: "#fca5a5", fontWeight: 700 }}>{errMsg}</div>}
-
-        <div className="navGrid">
-          <button type="button" className="ghostBtn" disabled={analyzing} onClick={onClose}>
-            Cancelar
-          </button>
-          <button
-            type="button"
-            className="btnPrimary"
-            style={{ height: 42 }}
-            disabled={analyzing}
-            onClick={() => void runLivenessCapture()}
-          >
-            {analyzing ? `Verificando vida (${liveScore}%)…` : `Capturar rostro (≥ ${MIN_BIOMETRIC_LIVENESS}%)`}
-          </button>
-        </div>
+        Toma tu vehículo de frente completo o súbelo desde tu galería verificando que la placa sea legible.
       </div>
     </div>
   );
@@ -518,7 +288,7 @@ export async function fileToOptimizedJpegDataUrl(file: File, maxDim = 1280): Pro
           return;
         }
         ctx.drawImage(img, 0, 0, c.width, c.height);
-        resolve(c.toDataURL("image/jpeg", 0.84));
+        resolve(c.toDataURL("image/jpeg", 0.85));
       };
       img.onerror = () => resolve(src);
       img.src = src;
@@ -527,25 +297,278 @@ export async function fileToOptimizedJpegDataUrl(file: File, maxDim = 1280): Pro
   });
 }
 
+export function QuickPhotoCaptureModal({
+  open,
+  title = "Tomar Fotografía",
+  defaultFront = false,
+  aspectMode = "card",
+  onClose,
+  onCaptured
+}: {
+  open: boolean;
+  title?: string;
+  defaultFront?: boolean;
+  aspectMode?: "square" | "card";
+  onClose: () => void;
+  onCaptured: (imageBase64: string) => void;
+}) {
+  const videoRef = useRef<HTMLVideoElement | null>(null);
+  const galleryInputRef = useRef<HTMLInputElement | null>(null);
+  const streamRef = useRef<MediaStream | null>(null);
+  const [useFront, setUseFront] = useState(defaultFront);
+  const [ready, setReady] = useState(false);
+  const [errMsg, setErrMsg] = useState("");
+
+  const stopCamera = () => {
+    streamRef.current?.getTracks().forEach((t) => t.stop());
+    streamRef.current = null;
+  };
+
+  useEffect(() => {
+    setUseFront(defaultFront);
+  }, [defaultFront, open]);
+
+  useEffect(() => {
+    if (!open) {
+      stopCamera();
+      return;
+    }
+    let mounted = true;
+    void (async () => {
+      setErrMsg("");
+      setReady(false);
+      stopCamera();
+      try {
+        if (!navigator.mediaDevices?.getUserMedia) {
+          throw new Error("WebRTC no disponible");
+        }
+        let stream: MediaStream;
+        try {
+          stream = await navigator.mediaDevices.getUserMedia({
+            video: {
+              facingMode: useFront ? { ideal: "user" } : { ideal: "environment" },
+              width: { ideal: 1280 },
+              height: { ideal: 960 }
+            },
+            audio: false
+          });
+        } catch {
+          stream = await navigator.mediaDevices.getUserMedia({ video: true, audio: false });
+        }
+        if (!mounted) {
+          stream.getTracks().forEach((t) => t.stop());
+          return;
+        }
+        streamRef.current = stream;
+        if (videoRef.current) {
+          videoRef.current.srcObject = stream;
+          await videoRef.current.play().catch(() => {});
+          setReady(true);
+        }
+      } catch {
+        if (window.RutaCamera?.captureLiveOnly) {
+          window.__onRutaNativeCamera = (dataUrl, err) => {
+            if (dataUrl) {
+              stopCamera();
+              onCaptured(dataUrl);
+            } else if (mounted) {
+              setErrMsg(err || "No se pudo abrir la cámara. Puedes reintentar o elegir de galería.");
+            }
+          };
+          window.RutaCamera.captureLiveOnly(useFront);
+          return;
+        }
+        if (mounted) {
+          setErrMsg("Permite el acceso a tu cámara o selecciona la imagen desde tu galería.");
+        }
+      }
+    })();
+    return () => {
+      mounted = false;
+      stopCamera();
+    };
+  }, [open, useFront]);
+
+  if (!open) return null;
+
+  const handleSnap = () => {
+    const video = videoRef.current;
+    if (!video || !video.videoWidth) {
+      if (window.RutaCamera?.captureLiveOnly) {
+        window.__onRutaNativeCamera = (dataUrl, err) => {
+          if (dataUrl) {
+            stopCamera();
+            onCaptured(dataUrl);
+          } else {
+            setErrMsg(err || "No se pudo capturar la foto.");
+          }
+        };
+        window.RutaCamera.captureLiveOnly(useFront);
+      } else {
+        setErrMsg("Esperando señal de la cámara…");
+      }
+      return;
+    }
+
+    const snap = document.createElement("canvas");
+    if (aspectMode === "square") {
+      const side = Math.min(video.videoWidth, video.videoHeight);
+      const sx = (video.videoWidth - side) / 2;
+      const sy = (video.videoHeight - side) / 2;
+      snap.width = 640;
+      snap.height = 640;
+      const ctx = snap.getContext("2d");
+      if (!ctx) return;
+      ctx.drawImage(video, sx, sy, side, side, 0, 0, 640, 640);
+    } else {
+      const scale = Math.min(1, 1280 / Math.max(video.videoWidth, video.videoHeight));
+      snap.width = Math.max(1, Math.round(video.videoWidth * scale));
+      snap.height = Math.max(1, Math.round(video.videoHeight * scale));
+      const ctx = snap.getContext("2d");
+      if (!ctx) return;
+      ctx.drawImage(video, 0, 0, snap.width, snap.height);
+    }
+    const jpegDataUrl = snap.toDataURL("image/jpeg", 0.86);
+    stopCamera();
+    onCaptured(jpegDataUrl);
+  };
+
+  return (
+    <div className="zoomBackdrop" role="dialog" aria-modal="true">
+      <div className="camBox" style={{ width: "100%", maxWidth: 390 }}>
+        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8 }}>
+          <div style={{ fontWeight: 900, fontSize: 15.5, textAlign: "left" }}>{title}</div>
+          <button
+            type="button"
+            className="ghostBtn"
+            style={{ padding: "5px 9px", fontSize: 11.5 }}
+            onClick={() => setUseFront((prev) => !prev)}
+          >
+            🔄 Cambiar cámara
+          </button>
+        </div>
+
+        <div style={{ fontSize: 12, color: "#cbd5e1", lineHeight: 1.35 }}>
+          Toma la fotografía al instante con tu cámara o elígela desde tu galería (sin prueba de vida).
+        </div>
+
+        <div className={aspectMode === "card" ? "camViewport cardRatio" : "camViewport"}>
+          <video
+            ref={videoRef}
+            autoPlay
+            playsInline
+            muted
+            className={useFront ? "camVideo mirror" : "camVideo"}
+            onLoadedMetadata={() => setReady(true)}
+          />
+          <div className={aspectMode === "card" ? "camGuideRect" : "camGuideRing"} />
+        </div>
+
+        <input
+          ref={galleryInputRef}
+          type="file"
+          accept="image/*"
+          style={{ display: "none" }}
+          onChange={async (e) => {
+            const f = e.target.files?.[0];
+            if (f) {
+              const b64 = await fileToOptimizedJpegDataUrl(f);
+              stopCamera();
+              onCaptured(b64);
+            }
+            e.target.value = "";
+          }}
+        />
+
+        {errMsg && (
+          <div style={{ fontSize: 12, color: "#fca5a5", fontWeight: 700 }}>
+            {errMsg}
+            {window.RutaCamera?.captureLiveOnly && (
+              <button
+                type="button"
+                className="ghostBtn"
+                style={{ marginTop: 6, width: "100%" }}
+                onClick={() => window.RutaCamera?.captureLiveOnly?.(useFront)}
+              >
+                📷 Abrir cámara nativa Android
+              </button>
+            )}
+          </div>
+        )}
+
+        <div style={{ display: "grid", gridTemplateColumns: "0.9fr 1fr 1.25fr", gap: 6 }}>
+          <button
+            type="button"
+            className="ghostBtn"
+            onClick={() => {
+              stopCamera();
+              onClose();
+            }}
+          >
+            Cancelar
+          </button>
+          <button
+            type="button"
+            className="ghostBtn"
+            onClick={() => galleryInputRef.current?.click()}
+          >
+            🖼️ Galería
+          </button>
+          <button
+            type="button"
+            className="btnPrimary"
+            style={{ height: 42 }}
+            disabled={!ready && !window.RutaCamera?.captureLiveOnly}
+            onClick={handleSnap}
+          >
+            📷 Capturar
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+export function InlineBiometricLivenessModal({
+  open,
+  title = "Fotografía de Perfil",
+  onClose,
+  onCaptured
+}: {
+  open: boolean;
+  title?: string;
+  onClose: () => void;
+  onCaptured: (result: { imageBase64: string; livenessScore: number }) => void;
+}) {
+  return (
+    <QuickPhotoCaptureModal
+      open={open}
+      title={title}
+      defaultFront={true}
+      aspectMode="square"
+      onClose={onClose}
+      onCaptured={(imageBase64) => onCaptured({ imageBase64, livenessScore: 100 })}
+    />
+  );
+}
+
 export function DriverCarPlateDossierCard({
   onToast
 }: {
   onToast: (ic: string, t: string, b: string) => void;
 }) {
-  const inputRef = useRef<HTMLInputElement | null>(null);
+  const galleryRef = useRef<HTMLInputElement | null>(null);
+  const [camOpen, setCamOpen] = useState(false);
   const [uploadedStatus, setUploadedStatus] = useState<string | null>(null);
   const [uploading, setUploading] = useState(false);
   const [errMsg, setErrMsg] = useState("");
 
   const loadStatus = async () => {
-    const jwt = getAccessToken();
+    const jwt = getActiveSession();
     if (!jwt) return;
     try {
-      const r = await fetch(`${getActiveApiBase()}/driver/car-plate-photo`, {
-        headers: { Authorization: `Bearer ${jwt}` }
-      });
-      const d = await r.json().catch(() => ({}));
-      if (r.ok && d?.uploaded && d?.document) {
+      const d = await api.getCarPlatePhoto();
+      if (d?.uploaded && d?.document) {
         setUploadedStatus(String(d.document.verificationStatus || "pending"));
       }
     } catch {
@@ -557,31 +580,20 @@ export function DriverCarPlateDossierCard({
     void loadStatus();
   }, []);
 
-  const handleSelectCarPhoto = async (file: File) => {
+  const uploadBase64CarPhoto = async (b64: string) => {
     setUploading(true);
     setErrMsg("");
     try {
-      const b64 = await fileToOptimizedJpegDataUrl(file);
-      const r = await fetch(`${getActiveApiBase()}/driver/car-plate-photo`, {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          Authorization: `Bearer ${getAccessToken()}`
-        },
-        body: JSON.stringify({ imageBase64: b64 })
-      });
-      const d = await r.json().catch(() => ({}));
-      if (!r.ok) {
-        throw new Error(d?.error || "No se pudo subir la fotografía del vehículo.");
-      }
+      await api.saveCarPlatePhoto(b64);
       setUploadedStatus("pending");
-      onToast("🚘", "Vehículo con placa cargado", "Fotografía frontal guardada en tu expediente.");
+      onToast("🚘", "Vehículo con placa cargado", "Fotografía frontal guardada permanentemente en tu expediente.");
     } catch (err: any) {
       setErrMsg(err?.message || "No se pudo cargar la foto del vehículo.");
     } finally {
       setUploading(false);
     }
   };
+
   if (uploadedStatus) {
     return null;
   }
@@ -595,39 +607,63 @@ export function DriverCarPlateDossierCard({
         border: uploadedStatus ? "1.5px solid #10b981" : "1.5px solid #cbd5e1"
       }}
     >
-      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8 }}>
+      <QuickPhotoCaptureModal
+        open={camOpen}
+        title="Fotografía Frontal del Vehículo con Placa"
+        defaultFront={false}
+        aspectMode="card"
+        onClose={() => setCamOpen(false)}
+        onCaptured={(imageBase64) => {
+          setCamOpen(false);
+          void uploadBase64CarPhoto(imageBase64);
+        }}
+      />
+
+      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
         <div>
           <div style={{ fontSize: 11, fontWeight: 900, color: "#047857", textTransform: "uppercase" }}>
             Fotografía Frontal del Vehículo con Placa
           </div>
           <div style={{ fontSize: 14, fontWeight: 900, color: "#0f172a" }}>
-            {uploadedStatus
-              ? `Cargada en expediente (${uploadedStatus})`
-              : "Pendiente: frente del auto mostrando la placa"}
+            Frente del auto mostrando la placa legible
           </div>
         </div>
 
         <input
-          ref={inputRef}
+          ref={galleryRef}
           type="file"
           accept="image/*"
-          capture="environment"
           style={{ display: "none" }}
-          onChange={(e) => {
+          onChange={async (e) => {
             const f = e.target.files?.[0];
-            if (f) void handleSelectCarPhoto(f);
+            if (f) {
+              const b64 = await fileToOptimizedJpegDataUrl(f);
+              await uploadBase64CarPhoto(b64);
+            }
             e.target.value = "";
           }}
         />
-        <button
-          type="button"
-          className="btnPrimary"
-          style={{ width: "auto", height: 38, padding: "0 13px", fontSize: 12.5 }}
-          disabled={uploading}
-          onClick={() => inputRef.current?.click()}
-        >
-          {uploading ? "Subiendo…" : uploadedStatus ? "Actualizar foto" : "Tomar foto"}
-        </button>
+
+        <div style={{ display: "flex", gap: 6 }}>
+          <button
+            type="button"
+            className="btnPrimary"
+            style={{ width: "auto", height: 38, padding: "0 12px", fontSize: 12.5 }}
+            disabled={uploading}
+            onClick={() => setCamOpen(true)}
+          >
+            {uploading ? "Subiendo…" : "📷 Tomar foto"}
+          </button>
+          <button
+            type="button"
+            className="ghostBtn"
+            style={{ height: 38, padding: "0 12px", fontSize: 12.5 }}
+            disabled={uploading}
+            onClick={() => galleryRef.current?.click()}
+          >
+            🖼️ Galería
+          </button>
+        </div>
       </div>
 
       <CarPlateExampleIllustration />
@@ -657,22 +693,11 @@ export function BlockPassengerModal({
     setBusy(true);
     setErrMsg("");
     try {
-      const r = await fetch(`${getActiveApiBase()}/driver/block-passenger`, {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          Authorization: `Bearer ${getAccessToken()}`
-        },
-        body: JSON.stringify({
-          rideId: target.rideId,
-          reasonCode,
-          notes: notes.trim()
-        })
+      const d = await api.blockPassenger({
+        rideId: target.rideId,
+        reasonCode,
+        notes: notes.trim()
       });
-      const d = await r.json().catch(() => ({}));
-      if (!r.ok) {
-        throw new Error(d?.error || "No fue posible bloquear al pasajero.");
-      }
       setNotes("");
       onBlocked(d?.message || "Pasajero bloqueado correctamente.");
     } catch (err: any) {
