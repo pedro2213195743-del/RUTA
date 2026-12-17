@@ -46,7 +46,7 @@ export type AuthenticatedUser = {
   id: string;
   fullName: string;
   phone: string;
-  role: UserRole;
+  role: UserRole; photoDataUrl?: string | null;
   hasPassengerProfile?: boolean;
   hasDriverProfile?: boolean;
   multiRoleAllowed?: boolean;
@@ -68,6 +68,7 @@ export type PermanentVaultState = {
   loggedOut: boolean;
   phone: string;
   fullName: string;
+photoDataUrl?: string | null;
   entries: Partial<Record<UserRole, PermanentVaultEntry>>;
 };
 
@@ -363,6 +364,7 @@ export function readPermanentVault(): PermanentVaultState {
       loggedOut: parsed.loggedOut === true,
       phone: typeof parsed.phone === "string" ? parsed.phone : "",
       fullName: typeof parsed.fullName === "string" ? parsed.fullName : "",
+      photoDataUrl: typeof parsed.photoDataUrl === "string" ? parsed.photoDataUrl : null,
       entries: parsed.entries && typeof parsed.entries === "object" ? parsed.entries : {}
     };
   } catch {
@@ -371,29 +373,57 @@ export function readPermanentVault(): PermanentVaultState {
 }
 
 export function writePermanentVault(next: PermanentVaultState): void {
-  const serialized = JSON.stringify(next);
-  try { window.RutaNative?.savePermanentVault?.(serialized); } catch {}
-  writeNamedJar(PERMANENT_VAULT_JAR, serialized);
-  try { sessionStorage.setItem(VAULT_SESSION_SLOT, serialized); } catch {}
+  const fullSerialized = JSON.stringify(next);
+  try { window.RutaNative?.savePermanentVault?.(fullSerialized); } catch {}
+  try { sessionStorage.setItem(VAULT_SESSION_SLOT, fullSerialized); } catch {}
+
+  const compactEntries: Partial<Record<UserRole, PermanentVaultEntry>> = {};
+  for (const r of ["passenger", "driver", "admin"] as UserRole[]) {
+    const ent = next.entries[r];
+    if (ent?.sessionJwt && ent?.user) {
+      const { photoDataUrl: _p, ...leanUser } = ent.user;
+      compactEntries[r] = { sessionJwt: ent.sessionJwt, user: leanUser, savedAt: ent.savedAt };
+    }
+  }
+  const compactVault: PermanentVaultState = {
+    activeRole: next.activeRole,
+    loggedOut: next.loggedOut,
+    phone: next.phone,
+    fullName: next.fullName,
+    entries: compactEntries
+  };
+  writeNamedJar(PERMANENT_VAULT_JAR, JSON.stringify(compactVault));
 }
 
 export function saveAccountToPermanentVault(sessionJwt: string, user: AuthenticatedUser): void {
   if (!sessionJwt || !user?.id) return;
   saveActiveSession(sessionJwt);
   const current = readPermanentVault();
+  const mergedPhoto = user.photoDataUrl || current.entries[user.role]?.user?.photoDataUrl || current.photoDataUrl || null;
+  const enrichedUser: AuthenticatedUser = { ...user, photoDataUrl: mergedPhoto };
+  const nextEntries: Partial<Record<UserRole, PermanentVaultEntry>> = {
+    ...current.entries,
+    [user.role]: {
+      sessionJwt,
+      user: enrichedUser,
+      savedAt: Date.now()
+    }
+  };
+  for (const r of ["passenger", "driver", "admin"] as UserRole[]) {
+    if (r !== user.role && nextEntries[r]?.user && mergedPhoto && !nextEntries[r]!.user.photoDataUrl) {
+      nextEntries[r] = {
+        ...nextEntries[r]!,
+        user: { ...nextEntries[r]!.user, photoDataUrl: mergedPhoto }
+      };
+    }
+  }
   writePermanentVault({
     activeRole: user.role,
     loggedOut: false,
     phone: user.phone || current.phone,
     fullName: user.fullName || current.fullName,
-    entries: {
-      ...current.entries,
-      [user.role]: {
-        sessionJwt,
-        user,
-        savedAt: Date.now()
-      }
-    }
+    photoDataUrl: mergedPhoto,
+    entries: nextEntries
   });
 }
 
@@ -497,6 +527,7 @@ export interface RideHistoryEntry {
   accepted_at: string | null;
   completed_at: string | null;
   counterpart_name: string | null;
+  counterpart_photo_url?: string | null;
   my_rating: { stars: number; comment: string | null; created_at: string } | null;
   received_rating: { stars: number; comment: string | null; created_at: string } | null;
   can_rate: boolean;
@@ -548,6 +579,11 @@ const verifiedMaps = createVerifiedMapsApi({
 
 export const api = {
   getMe: () => request<{ user: AuthenticatedUser }>("/auth/me"),
+  uploadProfilePhoto: (imageBase64: string) =>
+    request<{ success: boolean; photoDataUrl: string }>("/auth/profile-photo", {
+      method: "POST",
+      body: JSON.stringify({ imageBase64 })
+    }),
 
   resumeRegistered: (phone: string, role: "passenger" | "driver") =>
     request<{
@@ -772,6 +808,8 @@ export const api = {
       accepted_at?: string | null;
       driver_arrived_at: string | null;
       driver_name?: string | null;
+      driver_photo_url?: string | null;
+      driver_car_photo_url?: string | null;
       driver_rating_average?: number;
       driver_rating_count?: number;
     }>(`/rides/${id}`),
