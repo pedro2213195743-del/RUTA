@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { api, getAccessToken } from "./api";
 import type { AuthenticatedUser, DocumentItem, DriverStatus, RideHistoryEntry } from "./api";
-import { IneUploadSlot, LiveCameraModal } from "./CameraBox";
+import { Avatar, IneUploadSlot, LiveCameraModal } from "./CameraBox";
 import { BlockPassengerModal, DriverCarPlateDossierCard, UserStatsBanner } from "./StatsAndExampleWidgets";
 import { MunicipalitySelector } from "./MunicipalitySelector";
 import { INITIAL_OPERATING_HUB } from "./municipalitiesCatalog";
@@ -16,6 +16,7 @@ interface Props {
   onActivePolylineChange: (encoded: string) => void;
   onPeerLocationChange: (pt: { lat: number; lng: number } | null) => void;
   onToast: (icon: string, title: string, body: string) => void;
+  onPreviewPhoto?: (src: string, title: string) => void;
 }
 
 export function ProDriverView({
@@ -23,7 +24,8 @@ export function ProDriverView({
   driverGps,
   onActivePolylineChange,
   onPeerLocationChange,
-  onToast
+  onToast,
+  onPreviewPhoto
 }: Props) {
   const [applicationId, setApplicationId] = useState<string>(user.driverApplication?.id || "");
   const [driverStatus, setDriverStatus] = useState<DriverStatus>(
@@ -528,11 +530,23 @@ export function ProDriverView({
   return (
     <div className="card" style={{ display: "grid", gap: 12 }}>
       <div className="driverHero" style={{ marginBottom: 0 }}>
-        <div>
-          <div style={{ fontSize: 11, fontWeight: 800, color: "#a7f3d0", textTransform: "uppercase" }}>
-            Conductor Autorizado Chofí
+        <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
+          <Avatar
+            name={user.fullName}
+            photoUrl={user.photoDataUrl}
+            size={46}
+            onClick={
+              user.photoDataUrl
+                ? () => onPreviewPhoto?.(user.photoDataUrl!, `Conductor · ${user.fullName}`)
+                : undefined
+            }
+          />
+          <div>
+            <div style={{ fontSize: 11, fontWeight: 800, color: "#a7f3d0", textTransform: "uppercase" }}>
+              Conductor Autorizado Chofí
+            </div>
+            <div style={{ fontSize: 17, fontWeight: 900, marginTop: 2 }}>{user.fullName}</div>
           </div>
-          <div style={{ fontSize: 17, fontWeight: 900, marginTop: 2 }}>{user.fullName}</div>
         </div>
         <button
           type="button"
@@ -702,14 +716,46 @@ export function ProDriverView({
 
           <div style={{ fontSize: 13, color: "#334155", display: "grid", gap: 4 }}>
             {activeRide.passenger_name && (
-              <div>
-                <b>Pasajero:</b> {activeRide.passenger_name}
-                {Number(activeRide.passenger_rating_count || 0) > 0 && (
-                  <span style={{ color: "#64748b", marginLeft: 6 }}>
-                    ({Number(activeRide.passenger_rating_average).toFixed(1)} ★ ·{" "}
-                    {activeRide.passenger_rating_count})
-                  </span>
-                )}
+              <div
+                style={{
+                  display: "flex",
+                  alignItems: "center",
+                  gap: 10,
+                  background: "#f8fafc",
+                  border: "1px solid #cbd5e1",
+                  borderRadius: 12,
+                  padding: "8px 10px",
+                  marginBottom: 4
+                }}
+              >
+                <Avatar
+                  name={activeRide.passenger_name}
+                  photoUrl={activeRide.passenger_photo_url}
+                  size={48}
+                  title="Ampliar foto del pasajero"
+                  onClick={
+                    activeRide.passenger_photo_url
+                      ? () =>
+                          onPreviewPhoto?.(
+                            activeRide.passenger_photo_url,
+                            `Pasajero · ${activeRide.passenger_name}`
+                          )
+                      : undefined
+                  }
+                />
+                <div>
+                  <div style={{ fontSize: 11, fontWeight: 800, color: "#059669", textTransform: "uppercase" }}>
+                    Pasajero del viaje
+                  </div>
+                  <div style={{ fontWeight: 900, fontSize: 14, color: "#0f172a" }}>
+                    {activeRide.passenger_name}
+                  </div>
+                  {Number(activeRide.passenger_rating_count || 0) > 0 && (
+                    <div style={{ fontSize: 11.5, color: "#64748b", fontWeight: 700 }}>
+                      {Number(activeRide.passenger_rating_average).toFixed(1)} ★ · {activeRide.passenger_rating_count} evaluación(es)
+                    </div>
+                  )}
+                </div>
               </div>
             )}
             <div>
@@ -920,12 +966,37 @@ export function ProDriverView({
                   display: "flex",
                   justifyContent: "space-between",
                   alignItems: "center",
-                  marginBottom: 6
+                  gap: 9,
+                  marginBottom: 8
                 }}
               >
-                <span style={{ fontSize: 12, fontWeight: 800, color: "#059669" }}>
-                  {((r.route_meters || 0) / 1000).toFixed(3)} km · {r.passenger_count || 1} pasajero(s)
-                </span>
+                <div style={{ display: "flex", alignItems: "center", gap: 9 }}>
+                  <Avatar
+                    name={r.passenger_name || "Pasajero"}
+                    photoUrl={r.passenger_photo_url}
+                    size={40}
+                    onClick={
+                      r.passenger_photo_url
+                        ? () =>
+                            onPreviewPhoto?.(
+                              r.passenger_photo_url,
+                              `Pasajero · ${r.passenger_name || "Chofí"}`
+                            )
+                        : undefined
+                    }
+                  />
+                  <div>
+                    <div style={{ fontWeight: 900, fontSize: 13.5, color: "#0f172a" }}>
+                      {r.passenger_name || "Pasajero Chofí"}
+                    </div>
+                    <div style={{ fontSize: 11.5, fontWeight: 800, color: "#059669" }}>
+                      {((r.route_meters || 0) / 1000).toFixed(2)} km · {r.passenger_count || 1} pasajero(s)
+                      {Number(r.passenger_rating_count || 0) > 0
+                        ? ` · ${Number(r.passenger_rating_average).toFixed(1)} ★`
+                        : ""}
+                    </div>
+                  </div>
+                </div>
                 <strong style={{ fontSize: 17, color: "#0f172a" }}>
                   ${Number(r.quoted_price_mxn).toFixed(2)} MXN
                 </strong>
@@ -994,8 +1065,24 @@ export function ProDriverView({
                   <div>
                     <b>{h.origin_label}</b> → <b>{h.destination_label}</b>
                   </div>
-                  <div style={{ color: "#475569" }}>
-                    Pasajero: {h.counterpart_name || "Pasajero"} · {(h.route_meters / 1000).toFixed(2)} km
+                  <div style={{ display: "flex", alignItems: "center", gap: 8, color: "#475569" }}>
+                    <Avatar
+                      name={h.counterpart_name || "Pasajero"}
+                      photoUrl={h.counterpart_photo_url}
+                      size={32}
+                      onClick={
+                        h.counterpart_photo_url
+                          ? () =>
+                              onPreviewPhoto?.(
+                                h.counterpart_photo_url!,
+                                `Pasajero · ${h.counterpart_name || "Chofí"}`
+                              )
+                          : undefined
+                      }
+                    />
+                    <span>
+                      Pasajero: <b>{h.counterpart_name || "Pasajero"}</b> · {(h.route_meters / 1000).toFixed(2)} km
+                    </span>
                   </div>
                   <div style={{ color: "#334155" }}>
                     Tu evaluación: {h.my_rating ? `${h.my_rating.stars} ★` : "Pendiente"} · Recibida:{" "}
