@@ -548,28 +548,28 @@ Number(row.driver_all_doc_count || 0) >= 3 ||
 (Boolean(row.has_driver_app) && (String(row.role) === "driver" || isMulti));
 
 let resolvedRole: "passenger" | "driver" | null = null;
-if (requestedRole === "driver") {
-if (hasDriverReady) {
-resolvedRole = "driver";
-} else if (!isMulti && hasPassengerReady && String(row.role) === "passenger") {
-resolvedRole = "passenger";
-}
-} else {
-if (hasPassengerReady) {
-resolvedRole = "passenger";
-} else if (!isMulti && hasDriverReady && String(row.role) === "driver") {
-resolvedRole = "driver";
-}
-}
+    if (requestedRole === "driver") {
+      if (hasDriverReady) {
+        resolvedRole = "driver";
+      }
+    } else {
+      if (hasPassengerReady || hasDriverReady) {
+        resolvedRole = "passenger";
+      }
+    }
 
-if (!resolvedRole) {
-return res.json({
-registered: false,
-existingName: row.full_name || null,
-hasPassengerReady,
-hasDriverReady
-});
-}
+    if (!resolvedRole) {
+      const existingPhoto = await resolveUserProfilePhoto(String(row.user_id), "passenger");
+      return res.json({
+        registered: false,
+        hasBaseIdentity: Boolean(row.full_name && row.phone_verified_at && (hasPassengerReady || existingPhoto)),
+        existingName: row.full_name || null,
+        phone,
+        photoDataUrl: existingPhoto,
+        hasPassengerReady,
+        hasDriverReady
+      });
+    }
 
 await pool
 .query(
@@ -665,24 +665,47 @@ role: targetRole
     
   app.post("/api/public/register-biometric", async (req, res) => {
     const role = req.body?.role === "driver" ? "driver" : req.body?.role === "passenger" ? "passenger" : null;
-    const fullName = String(req.body?.fullName || "").trim();
+    let fullName = String(req.body?.fullName || "").trim();
     const phone = normalizeMexicanPhone(req.body?.phone);
     const otpProof = String(req.body?.otpProof || "");
-    const privacyAccepted = req.body?.privacyAccepted === true;
+    let privacyAccepted = req.body?.privacyAccepted === true;
     const livenessScore = Number(req.body?.livenessScore ?? 0);
 
     if (!role) return res.status(400).json({ error: "Selecciona Alta Pasajero o Alta Conductor." });
-    if (fullName.length < 3 || fullName.length > 120) {
-      return res.status(400).json({ error: "Ingresa tu nombre completo (mínimo 3 caracteres)." });
-    }
     if (!phone) {
       return res.status(400).json({ error: "Ingresa un número telefónico mexicano válido de 10 dígitos." });
+    }
+
+    const preExisting = await pool
+      .query(
+        `SELECT i.user_id, i.is_active, i.phone_verified_at, u.full_name, u.privacy_accepted_at,
+                pb.storage_key AS pass_photo_key
+           FROM auth_phone_identities i
+           JOIN users u ON u.id = i.user_id
+           LEFT JOIN passenger_biometrics pb ON pb.user_id = i.user_id
+          WHERE i.phone_e164 = $1
+          LIMIT 1`,
+        [phone]
+      )
+      .catch(() => ({ rowCount: 0, rows: [] as any[] }));
+    const preRow = preExisting.rows[0] || null;
+    const hasVerifiedSavedIdentity = Boolean(
+      preRow && preRow.is_active && preRow.phone_verified_at && preRow.full_name && preRow.pass_photo_key
+    );
+
+    if (hasVerifiedSavedIdentity) {
+      if (fullName.length < 3) fullName = String(preRow.full_name).trim();
+      if (preRow.privacy_accepted_at) privacyAccepted = true;
+    }
+
+    if (fullName.length < 3 || fullName.length > 120) {
+      return res.status(400).json({ error: "Ingresa tu nombre completo (mínimo 3 caracteres)." });
     }
     if (!privacyAccepted) {
       return res.status(400).json({ error: "Debes aceptar el aviso de privacidad para continuar." });
     }
 
-    let otpValid = verifyOtpProof(phone, otpProof);
+    let otpValid = hasVerifiedSavedIdentity || verifyOtpProof(phone, otpProof);
     if (!otpValid) {
       const dbOtp = await pool.query(
         "SELECT 1 FROM public_otp_challenges WHERE phone_e164 = $1 AND verified_at >= NOW() - INTERVAL '25 minutes'",
@@ -695,13 +718,26 @@ role: targetRole
     }
 
     const effectiveLiveness =
-Number.isFinite(livenessScore) && livenessScore >= MIN_FACIAL_LIVENESS_PERCENT && livenessScore <= 100
-? livenessScore
-: 100;
-const selfieImg = decodeBase64Image(req.body?.selfieBase64);
-if (!selfieImg) {
-return res.status(400).json({ error: "Toma o selecciona tu fotografía de perfil para completar el registro único." });
-}
+      Number.isFinite(livenessScore) && livenessScore >= MIN_FACIAL_LIVENESS_PERCENT && livenessScore <= 100
+        ? livenessScore
+        : 100;
+    let selfieImg = decodeBase64Image(req.body?.selfieBase64);
+    if (!selfieImg && hasVerifiedSavedIdentity && preRow?.pass_photo_key) {
+      const savedBlob = await pool
+        .query("SELECT content_type, payload FROM private_document_blobs WHERE storage_key = $1 LIMIT 1", [
+          preRow.pass_photo_key
+        ])
+        .catch(() => ({ rowCount: 0, rows: [] as any[] }));
+      if (savedBlob.rows[0]?.payload) {
+        selfieImg = {
+          buf: Buffer.from(savedBlob.rows[0].payload),
+          mime: "image/jpeg" as const
+        };
+      }
+    }
+    if (!selfieImg) {
+      return res.status(400).json({ error: "Toma o selecciona tu fotografía de perfil para completar el registro único." });
+    }
 
     const ineFrontImg = role === "driver" ? decodeBase64Image(req.body?.ineFrontBase64) : null;
     const ineBackImg = role === "driver" ? decodeBase64Image(req.body?.ineBackBase64) : null;
@@ -741,13 +777,28 @@ return res.status(400).json({ error: "Toma o selecciona tu fotografía de perfil
             error: "Esta cuenta se encuentra bloqueada por reporte administrativo o de servicio."
           });
         }
-        if (row.role !== role && !isMultiRolePhone) {
-          await client.query("ROLLBACK");
-          inTx = false;
-          const targetTab = row.role === "driver" ? "Alta Conductor" : "Alta Pasajero";
-          return res.status(409).json({
-            error: `Este número ya está registrado como ${targetTab}. Selecciónalo arriba para continuar.`
-          });
+        if (row.role !== role && !isMultiRolePhone && role === "driver") {
+          const capRowUp = await client.query(
+            "SELECT max_authorized FROM driver_capacity_control WHERE id = 1 FOR UPDATE"
+          );
+          const maxCapUp = Math.min(
+            MAX_REGISTERED_DRIVERS,
+            Number(capRowUp.rows[0]?.max_authorized ?? MAX_REGISTERED_DRIVERS)
+          );
+          const usedResUp = await client.query(
+            `SELECT GREATEST(
+               (SELECT count(*)::int FROM auth_phone_identities WHERE role = 'driver' AND is_active = TRUE),
+               (SELECT count(*)::int FROM driver_applications WHERE status <> 'rejected')
+             )::int AS total`
+          );
+          if (Number(usedResUp.rows[0]?.total ?? 0) >= maxCapUp) {
+            await client.query("ROLLBACK");
+            inTx = false;
+            return res.status(409).json({
+              error: `El cupo máximo de ${maxCapUp} conductores registrados está completo.`,
+              capacity: maxCapUp
+            });
+          }
         }
         userId = String(row.user_id);
         await client.query(
