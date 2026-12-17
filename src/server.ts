@@ -28,7 +28,7 @@ async function ensureConfiguredAdmin() {
     );
     if (existing.rowCount && existing.rows[0]?.user_id) {
       await client.query(
-        "UPDATE auth_phone_identities SET role = 'admin', is_active = TRUE, phone_verified_at = COALESCE(phone_verified_at, NOW()), updated_at = NOW() WHERE phone_e164 = $1",
+        "UPDATE auth_phone_identities SET is_active = TRUE, phone_verified_at = COALESCE(phone_verified_at, NOW()), updated_at = NOW() WHERE phone_e164 = $1",
         [normalized]
       );
       await client.query(
