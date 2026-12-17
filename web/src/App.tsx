@@ -4,11 +4,11 @@ import { AuthView } from "./AuthView";
 import { Avatar, PhotoLightbox } from "./CameraBox";
 type SecurePreviewItem = { src: string; title: string; expiresNote?: string };
 import { FacialLivenessCard } from "./FacialLivenessCard";
-import { PassengerView } from "./PassengerView";
+import { PassengerView, clientFallbackPlacesSearch } from "./PassengerView";
 import type { GpsStatus, MapPoint } from "./PassengerView";
 import { ProDriverView } from "./ProDriverView";
 import { api, clearAccessToken, getAccessToken } from "./api";
-import type { AuthenticatedUser } from "./api";
+import type { AuthenticatedUser, PlaceAutocompleteSuggestion, PlaceCandidate } from "./api";
 import { classifyGpsAccuracy, decodePolyline } from "./utils";
 
 const INITIAL_MAP_CENTER: MapPoint = {
@@ -47,6 +47,14 @@ export function App() {
 
   const [origin, setOrigin] = useState<MapPoint>(INITIAL_MAP_CENTER);
   const [originConfirmed, setOriginConfirmed] = useState<boolean>(true);
+  const [originMenuOpen, setOriginMenuOpen] = useState<boolean>(false);
+  const [originSearchOpen, setOriginSearchOpen] = useState<boolean>(false);
+  const [originAddrQuery, setOriginAddrQuery] = useState<string>("");
+  const [originAddrSuggestions, setOriginAddrSuggestions] = useState<PlaceAutocompleteSuggestion[]>([]);
+  const [originAddrResults, setOriginAddrResults] = useState<PlaceCandidate[]>([]);
+  const [searchingOriginAddr, setSearchingOriginAddr] = useState<boolean>(false);
+  const originAddrSessionRef = useRef<string>(`orig_${Date.now()}_mx`);
+  const originAddrDebRef = useRef<number | null>(null);
   const [gpsStatus, setGpsStatus] = useState<GpsStatus>("locating");
   const [mapPickTarget, setMapPickTarget] = useState<"origin" | "destination">("destination");
   const mapPickTargetRef = useRef<"origin" | "destination">("destination");
@@ -79,7 +87,7 @@ export function App() {
       const target = ev.target as HTMLElement | null;
       if (
         target?.closest?.(
-          "button, a, input, select, textarea, video, .leaflet-container, .suggestList"
+          "button, a, input, select, textarea, video, .leaflet-container, .suggestList, .originMenuPopup"
         )
       ) {
         return;
@@ -226,6 +234,95 @@ export function App() {
       },
       { enableHighAccuracy: true, timeout: 8500, maximumAge: 10000 }
     );
+  };
+
+  const handleOriginAddrChange = (text: string) => {
+    setOriginAddrQuery(text);
+    if (originAddrDebRef.current) window.clearTimeout(originAddrDebRef.current);
+    if (text.trim().length < 2) {
+      setOriginAddrSuggestions([]);
+      setOriginAddrResults([]);
+      return;
+    }
+    originAddrDebRef.current = window.setTimeout(async () => {
+      const q = text.trim();
+      setSearchingOriginAddr(true);
+      try {
+        const res = await api
+          .autocompletePlaces(q, originAddrSessionRef.current, { latitude: origin.lat, longitude: origin.lng })
+          .catch(() => ({ suggestions: [] as PlaceAutocompleteSuggestion[] }));
+        if (res.suggestions && res.suggestions.length > 0) {
+          setOriginAddrSuggestions(res.suggestions);
+          setOriginAddrResults([]);
+          return;
+        }
+        const fb = await clientFallbackPlacesSearch(q, origin.lat, origin.lng);
+        setOriginAddrSuggestions([]);
+        setOriginAddrResults(fb);
+      } catch {
+        const fb = await clientFallbackPlacesSearch(q, origin.lat, origin.lng).catch(() => []);
+        setOriginAddrSuggestions([]);
+        setOriginAddrResults(fb);
+      } finally {
+        setSearchingOriginAddr(false);
+      }
+    }, 220);
+  };
+
+  const applyManualOriginPoint = (lat: number, lng: number, label: string) => {
+    setOrigin({ lat, lng, label, accuracyMeters: null, source: "manual" });
+    setOriginConfirmed(true);
+    setOriginAddrQuery(label);
+    setOriginAddrSuggestions([]);
+    setOriginAddrResults([]);
+    setOriginSearchOpen(false);
+    setOriginMenuOpen(false);
+    leafletMapRef.current?.setView([lat, lng], 16);
+    showToast("📍", "Punto de partida fijado", label);
+  };
+
+  const handlePickOriginAddrSuggestion = async (s: PlaceAutocompleteSuggestion) => {
+    setSearchingOriginAddr(true);
+    try {
+      const res = await api.getPlaceDetails(s.placeId, originAddrSessionRef.current);
+      originAddrSessionRef.current = `orig_${Date.now()}_mx`;
+      const p = res.place;
+      const lbl = p.address && !p.address.includes(p.name) ? `${p.name}, ${p.address}` : p.address || p.name;
+      applyManualOriginPoint(p.location.latitude, p.location.longitude, lbl || s.fullText);
+    } catch {
+      const fb = await clientFallbackPlacesSearch(s.fullText || s.mainText, origin.lat, origin.lng).catch(() => []);
+      if (fb[0]) {
+        const p = fb[0];
+        const lbl = p.address && !p.address.includes(p.name) ? `${p.name}, ${p.address}` : p.address || p.name;
+        applyManualOriginPoint(p.location.latitude, p.location.longitude, lbl);
+      }
+    } finally {
+      setSearchingOriginAddr(false);
+    }
+  };
+
+  const handleSearchOriginAddrDirect = async () => {
+    const q = originAddrQuery.trim();
+    if (q.length < 2) return;
+    if (originAddrDebRef.current) window.clearTimeout(originAddrDebRef.current);
+    setSearchingOriginAddr(true);
+    try {
+      const res = await api
+        .searchPlaces(q, { latitude: origin.lat, longitude: origin.lng })
+        .catch(() => ({ places: [] as PlaceCandidate[] }));
+      let places = res.places || [];
+      if (places.length === 0) {
+        places = await clientFallbackPlacesSearch(q, origin.lat, origin.lng);
+      }
+      setOriginAddrSuggestions([]);
+      setOriginAddrResults(places);
+    } catch {
+      const fb = await clientFallbackPlacesSearch(q, origin.lat, origin.lng).catch(() => []);
+      setOriginAddrSuggestions([]);
+      setOriginAddrResults(fb);
+    } finally {
+      setSearchingOriginAddr(false);
+    }
   };
 
   const isAdminUser = Boolean(user && user.role === "admin");
@@ -551,12 +648,168 @@ export function App() {
         <>
           <div className="mapCard">
             <div ref={mapContainerRef} className="mapCanvas" />
-            <button type="button" className="mapGpsChip" onClick={locateGps}>
-              {gpsChipInfo.metersRounded
-                ? `Mi GPS (±${gpsChipInfo.metersRounded} m)`
-                : "Mi GPS"}
+            {originMenuOpen && (
+              <div
+                className="originMenuPopup"
+                style={{
+                  position: "absolute",
+                  right: 10,
+                  bottom: 46,
+                  zIndex: 650,
+                  background: "#ffffff",
+                  border: "1.5px solid #cbd5e1",
+                  borderRadius: 14,
+                  padding: 6,
+                  display: "grid",
+                  gap: 5,
+                  minWidth: 196,
+                  boxShadow: "0 10px 25px rgba(15, 23, 42, 0.2)"
+                }}
+              >
+                <button
+                  type="button"
+                  className="ghostBtn"
+                  style={{
+                    textAlign: "left",
+                    background: origin.source !== "manual" ? "#ecfdf5" : "#f8fafc",
+                    borderColor: origin.source !== "manual" ? "#10b981" : "#e2e8f0",
+                    color: "#0f172a"
+                  }}
+                  onClick={() => {
+                    setOriginMenuOpen(false);
+                    setOriginSearchOpen(false);
+                    locateGps();
+                    showToast("📍", "Ubicación actual", "Usando tu ubicación GPS actual.");
+                  }}
+                >
+                  📍 Ubicación actual
+                </button>
+                <button
+                  type="button"
+                  className="ghostBtn"
+                  style={{
+                    textAlign: "left",
+                    background: origin.source === "manual" || originSearchOpen ? "#eff6ff" : "#f8fafc",
+                    borderColor: origin.source === "manual" || originSearchOpen ? "#2563eb" : "#e2e8f0",
+                    color: "#0f172a"
+                  }}
+                  onClick={() => {
+                    setOriginMenuOpen(false);
+                    setOriginSearchOpen(true);
+                  }}
+                >
+                  🔎 Buscar por dirección
+                </button>
+              </div>
+            )}
+            <button
+              type="button"
+              className="mapGpsChip"
+              onClick={() => setOriginMenuOpen((prev) => !prev)}
+            >
+              {origin.source === "manual"
+                ? `📍 ${origin.label.length > 18 ? `${origin.label.slice(0, 18)}…` : origin.label} ▾`
+                : gpsChipInfo.metersRounded
+                  ? `Mi GPS (±${gpsChipInfo.metersRounded} m) ▾`
+                  : "Mi GPS ▾"}
             </button>
           </div>
+
+          {originSearchOpen && (
+            <div
+              className="card originMenuPopup"
+              style={{ padding: "11px 13px", display: "grid", gap: 7 }}
+            >
+              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+                <span className="fieldLabel" style={{ marginBottom: 0 }}>
+                  📍 Punto de partida por dirección
+                </span>
+                <button
+                  type="button"
+                  className="ghostBtn"
+                  style={{ padding: "3px 8px", fontSize: 11 }}
+                  onClick={() => setOriginSearchOpen(false)}
+                >
+                  Cerrar ✕
+                </button>
+              </div>
+              <div className="destBox" style={{ padding: "6px 9px" }}>
+                <input
+                  className="destInput"
+                  autoFocus
+                  value={originAddrQuery}
+                  onChange={(e) => handleOriginAddrChange(e.target.value)}
+                  onKeyDown={(e) => e.key === "Enter" && void handleSearchOriginAddrDirect()}
+                  placeholder="Escribe calle, colonia o lugar de partida…"
+                />
+                {originAddrQuery && (
+                  <button
+                    type="button"
+                    className="ghostBtn"
+                    style={{ padding: "3px 7px" }}
+                    onClick={() => {
+                      setOriginAddrQuery("");
+                      setOriginAddrSuggestions([]);
+                      setOriginAddrResults([]);
+                    }}
+                  >
+                    ✕
+                  </button>
+                )}
+                <button
+                  type="button"
+                  className="ghostBtn"
+                  style={{ background: "#0f172a", color: "#ffffff", borderColor: "#0f172a" }}
+                  disabled={searchingOriginAddr}
+                  onClick={() => void handleSearchOriginAddrDirect()}
+                >
+                  {searchingOriginAddr ? "…" : "Buscar"}
+                </button>
+              </div>
+
+              {originAddrSuggestions.length > 0 && (
+                <div className="suggestList">
+                  {originAddrSuggestions.map((s) => (
+                    <button
+                      key={s.placeId}
+                      type="button"
+                      className="suggestItem"
+                      onClick={() => void handlePickOriginAddrSuggestion(s)}
+                    >
+                      <div>
+                        <b>{s.mainText}</b>
+                        <small>{s.secondaryText}</small>
+                      </div>
+                    </button>
+                  ))}
+                </div>
+              )}
+
+              {originAddrResults.length > 0 && (
+                <div className="suggestList">
+                  {originAddrResults.map((p) => (
+                    <button
+                      key={p.placeId}
+                      type="button"
+                      className="suggestItem"
+                      onClick={() => {
+                        const lbl =
+                          p.address && !p.address.includes(p.name)
+                            ? `${p.name}, ${p.address}`
+                            : p.address || p.name;
+                        applyManualOriginPoint(p.location.latitude, p.location.longitude, lbl);
+                      }}
+                    >
+                      <div>
+                        <b>{p.name}</b>
+                        <small>{p.address}</small>
+                      </div>
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
 
           {visiblePublicUser.role === "passenger" ? (
             <PassengerView
