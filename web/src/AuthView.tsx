@@ -138,14 +138,25 @@ export function AuthView({
 
     setVerifyingOtp(true);
     try {
+      const role = publicTab === "signup_driver" ? "driver" : "passenger";
       const resp = await fetch(`${getActiveApiBase()}/public/otp/verify`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ phone, code: clean })
+        body: JSON.stringify({ phone, code: clean, role })
       });
       const data = await resp.json().catch(() => ({}));
       if (!resp.ok || !data?.verified) {
         throw new Error(data?.error || "Código OTP incorrecto o expirado.");
+      }
+      if (data?.savedSession) {
+        setAccessToken(String(data.savedSession));
+        try {
+          window.RutaNative?.ensureBackgroundActive?.();
+        } catch {
+          // Ignore
+        }
+        await onAuthenticated();
+        return;
       }
       setOtpVerifiedPhone(phone);
       setOtpProof(String(data.otpProof || ""));
