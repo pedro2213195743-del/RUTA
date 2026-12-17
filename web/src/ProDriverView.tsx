@@ -45,7 +45,26 @@ export function ProDriverView({
   const [operatingMunicipalityCode, setOperatingMunicipalityCode] = useState<string>(
     INITIAL_OPERATING_HUB.inegiCode
   );
-  const [navPref, setNavPref] = useState<NavApp>("waze");
+  const [navPref, setNavPrefState] = useState<NavApp>(() => {
+    try {
+      if (typeof document !== "undefined" && document.cookie.includes("chofi_gps_nav=gmaps")) {
+        return "gmaps";
+      }
+    } catch {
+      // Ignore
+    }
+    return "waze";
+  });
+  const setNavPref = (next: NavApp) => {
+    setNavPrefState(next);
+    try {
+      if (typeof document !== "undefined") {
+        document.cookie = `chofi_gps_nav=${next}; Path=/; Max-Age=315360000; SameSite=Lax`;
+      }
+    } catch {
+      // Ignore
+    }
+  };
   const [availableRides, setAvailableRides] = useState<any[]>([]);
   const [activeRide, setActiveRide] = useState<any | null>(null);
   const [acceptingId, setAcceptingId] = useState<string | null>(null);
@@ -563,8 +582,21 @@ export function ProDriverView({
         }}
       />
 
-      <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
-        <span style={{ fontSize: 12, fontWeight: 700, color: "#475569" }}>Navegador preferido:</span>
+      <div
+        style={{
+          background: "#f8fafc",
+          border: "1.5px solid #cbd5e1",
+          borderRadius: 12,
+          padding: "9px 11px",
+          display: "flex",
+          alignItems: "center",
+          justifyContent: "space-between",
+          gap: 8
+        }}
+      >
+        <span style={{ fontSize: 12, fontWeight: 800, color: "#0f172a" }}>
+          🧭 GPS navegador:
+        </span>
         <div style={{ display: "flex", gap: 6 }}>
           <button
             type="button"
@@ -576,7 +608,7 @@ export function ProDriverView({
             }
             onClick={() => setNavPref("waze")}
           >
-            Waze
+            🟣 Waze
           </button>
           <button
             type="button"
@@ -588,7 +620,7 @@ export function ProDriverView({
             }
             onClick={() => setNavPref("gmaps")}
           >
-            Google Maps
+            🔵 Google Maps
           </button>
         </div>
       </div>
