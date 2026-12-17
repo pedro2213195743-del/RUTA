@@ -7,6 +7,7 @@ import type {
   RideHistoryEntry,
   RouteQuoteOption
 } from "./api";
+import { Avatar } from "./CameraBox";
 import { MunicipalitySelector } from "./MunicipalitySelector";
 import { UserStatsBanner } from "./StatsAndExampleWidgets";
 import {
@@ -46,6 +47,7 @@ interface Props {
   onSetDestination: (pt: MapPoint | null) => void;
   onActivePolylineChange: (encoded: string) => void;
   onPeerLocationChange: (pt: { lat: number; lng: number } | null) => void;
+  onPreviewPhoto?: (src: string, title: string) => void;
   onToast: (icon: string, title: string, body: string) => void;
 }
 
@@ -306,6 +308,7 @@ export function PassengerView({
   onSetDestination,
   onActivePolylineChange,
   onPeerLocationChange,
+  onPreviewPhoto,
   onToast
 }: Props) {
   const [editingOrigin, setEditingOrigin] = useState(false);
@@ -1050,13 +1053,76 @@ export function PassengerView({
           }}
         >
           {activeRide.driver_name && (
-            <div style={{ color: "#047857", fontWeight: 800 }}>
-              Conductor confirmado: {activeRide.driver_name}
-              {Number(activeRide.driver_rating_count || 0) > 0 && (
-                <span style={{ color: "#475569", fontWeight: 700, marginLeft: 6 }}>
-                  ({Number(activeRide.driver_rating_average).toFixed(1)} ★ ·{" "}
-                  {activeRide.driver_rating_count})
-                </span>
+            <div
+              style={{
+                display: "flex",
+                alignItems: "center",
+                justifyContent: "space-between",
+                gap: 10,
+                background: "#ecfdf5",
+                border: "1px solid #a7f3d0",
+                borderRadius: 12,
+                padding: "8px 10px",
+                marginBottom: 4
+              }}
+            >
+              <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
+                <Avatar
+                  name={activeRide.driver_name}
+                  photoUrl={activeRide.driver_photo_url}
+                  size={48}
+                  title="Ampliar foto del conductor"
+                  onClick={
+                    activeRide.driver_photo_url
+                      ? () =>
+                          onPreviewPhoto?.(
+                            activeRide.driver_photo_url,
+                            `Conductor · ${activeRide.driver_name}`
+                          )
+                      : undefined
+                  }
+                />
+                <div>
+                  <div style={{ fontSize: 11, fontWeight: 800, color: "#059669", textTransform: "uppercase" }}>
+                    Conductor asignado
+                  </div>
+                  <div style={{ color: "#0f172a", fontWeight: 900, fontSize: 14 }}>
+                    {activeRide.driver_name}
+                  </div>
+                  {Number(activeRide.driver_rating_count || 0) > 0 && (
+                    <div style={{ color: "#475569", fontWeight: 700, fontSize: 11.5 }}>
+                      {Number(activeRide.driver_rating_average).toFixed(1)} ★ · {activeRide.driver_rating_count} viaje(s)
+                    </div>
+                  )}
+                </div>
+              </div>
+              {activeRide.driver_car_photo_url && (
+                <button
+                  type="button"
+                  onClick={() =>
+                    onPreviewPhoto?.(
+                      activeRide.driver_car_photo_url,
+                      `Vehículo de ${activeRide.driver_name}`
+                    )
+                  }
+                  style={{
+                    border: "1.5px solid #10b981",
+                    borderRadius: 10,
+                    padding: 2,
+                    background: "#ffffff",
+                    cursor: "pointer",
+                    display: "grid",
+                    justifyItems: "center",
+                    gap: 2
+                  }}
+                >
+                  <img
+                    src={activeRide.driver_car_photo_url}
+                    alt="Vehículo"
+                    style={{ width: 52, height: 36, objectFit: "cover", borderRadius: 7, display: "block" }}
+                  />
+                  <span style={{ fontSize: 9.5, fontWeight: 800, color: "#047857" }}>Vehículo</span>
+                </button>
               )}
             </div>
           )}
@@ -1744,9 +1810,25 @@ export function PassengerView({
                   <div>
                     <b>{h.origin_label}</b> → <b>{h.destination_label}</b>
                   </div>
-                  <div style={{ color: "#475569" }}>
-                    Conductor: {h.counterpart_name || "Sin asignar"} ·{" "}
-                    {(h.route_meters / 1000).toFixed(2)} km
+                  <div style={{ display: "flex", alignItems: "center", gap: 8, color: "#475569" }}>
+                    <Avatar
+                      name={h.counterpart_name || "Conductor"}
+                      photoUrl={h.counterpart_photo_url}
+                      size={32}
+                      onClick={
+                        h.counterpart_photo_url
+                          ? () =>
+                              onPreviewPhoto?.(
+                                h.counterpart_photo_url!,
+                                `Conductor · ${h.counterpart_name || "Chofí"}`
+                              )
+                          : undefined
+                      }
+                    />
+                    <span>
+                      Conductor: <b>{h.counterpart_name || "Sin asignar"}</b> ·{" "}
+                      {(h.route_meters / 1000).toFixed(2)} km
+                    </span>
                   </div>
                   <div style={{ color: "#334155" }}>
                     Tu calificación al conductor: {h.my_rating ? `${h.my_rating.stars} ★` : "Pendiente de calificar"} · Del conductor:{" "}
