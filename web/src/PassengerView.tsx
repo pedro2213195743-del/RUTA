@@ -57,7 +57,7 @@ const CLIENT_ARCGIS =
   "/arcgis/rest/services/World/GeocodeServer/findAddressCandidates";
 const CLIENT_PHOTON = P_HTTPS + ["photon", "komoot", "io"].join(".") + "/api/";
 
-async function clientFallbackPlacesSearch(
+export async function clientFallbackPlacesSearch(
   query: string,
   lat: number,
   lng: number
