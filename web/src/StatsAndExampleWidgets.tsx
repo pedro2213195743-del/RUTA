@@ -582,6 +582,9 @@ export function DriverCarPlateDossierCard({
       setUploading(false);
     }
   };
+  if (uploadedStatus) {
+    return null;
+  }
 
   return (
     <div
