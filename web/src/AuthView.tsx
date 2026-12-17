@@ -48,6 +48,11 @@ export function AuthView({
   const [verifyingOtp, setVerifyingOtp] = useState(false);
   const [checkingSavedPhone, setCheckingSavedPhone] = useState(false);
   const [existingDriverHasDocs, setExistingDriverHasDocs] = useState(false);
+  const [serverBaseIdentity, setServerBaseIdentity] = useState<{
+    phone: string;
+    fullName: string;
+    photoDataUrl: string | null;
+  } | null>(null);
 
   const [cameraTarget, setCameraTarget] = useState<ActivePhotoTarget>(null);
   const [selfieBase64, setSelfieBase64] = useState("");
@@ -169,6 +174,13 @@ export function AuthView({
       if (res.existingName && !fullName.trim()) {
         setFullName(res.existingName);
       }
+      if ((res as any).hasBaseIdentity && res.existingName) {
+        setServerBaseIdentity({
+          phone: cleanPhone,
+          fullName: String(res.existingName),
+          photoDataUrl: typeof (res as any).photoDataUrl === "string" ? (res as any).photoDataUrl : null
+        });
+      }
       return false;
     } catch (err: any) {
       if (!silent && err?.status === 403) {
@@ -280,7 +292,14 @@ export function AuthView({
   const handleCompleteRegistration = async () => {
     setErrMsg("");
     setInfoMsg("");
-    const phone = normalizeMexicanPhone(phoneInput);
+    const hasSavedBase = Boolean(
+      (vaultSnapshot.phone &&
+        (vaultSnapshot.entries.passenger || vaultSnapshot.entries.driver || vaultSnapshot.entries.admin)) ||
+        serverBaseIdentity
+    );
+    const phone =
+      (hasSavedBase ? vaultSnapshot.phone || serverBaseIdentity?.phone : "") ||
+      normalizeMexicanPhone(phoneInput);
     if (!phone) {
       setErrMsg("Ingresa un número telefónico válido de 10 dígitos.");
       return;
@@ -289,18 +308,39 @@ export function AuthView({
     const alreadyResumed = await tryAutoResumeRegisteredPhone(phone, selectedRole, false);
     if (alreadyResumed) return;
 
-    if (fullName.trim().length < 3) {
-      setErrMsg("Ingresa tu nombre completo (mínimo 3 caracteres).");
-      return;
+    const effectiveName = (
+      fullName.trim() ||
+      vaultSnapshot.fullName ||
+      serverBaseIdentity?.fullName ||
+      ""
+    ).trim();
+    const effectiveSelfie =
+      selfieBase64 ||
+      vaultSnapshot.photoDataUrl ||
+      vaultSnapshot.entries.passenger?.user?.photoDataUrl ||
+      vaultSnapshot.entries.driver?.user?.photoDataUrl ||
+      serverBaseIdentity?.photoDataUrl ||
+      "";
+
+    if (!hasSavedBase) {
+      if (effectiveName.length < 3) {
+        setErrMsg("Ingresa tu nombre completo (mínimo 3 caracteres).");
+        return;
+      }
+      if (!isPhoneOtpVerified) {
+        setErrMsg("Primero verifica tu número telefónico una única vez con el código OTP.");
+        return;
+      }
+      if (!effectiveSelfie) {
+        setErrMsg("Toma una fotografía de perfil o elígela desde tu galería.");
+        return;
+      }
+      if (!privacyAccepted) {
+        setErrMsg("Debes aceptar el aviso de privacidad para continuar.");
+        return;
+      }
     }
-    if (!isPhoneOtpVerified) {
-      setErrMsg("Primero verifica tu número telefónico una única vez con el código OTP.");
-      return;
-    }
-    if (!selfieBase64) {
-      setErrMsg("Toma una fotografía de perfil o elígela desde tu galería.");
-      return;
-    }
+
     if (publicTab === "signup_driver" && !existingDriverHasDocs) {
       if (!ineFrontBase64 || !ineBackBase64) {
         setErrMsg("Adjunta o toma la fotografía de tu identificación oficial (INE) por ambos lados.");
@@ -311,10 +351,6 @@ export function AuthView({
         return;
       }
     }
-    if (!privacyAccepted) {
-      setErrMsg("Debes aceptar el aviso de privacidad para continuar.");
-      return;
-    }
 
     setBusy(true);
     try {
@@ -323,11 +359,11 @@ export function AuthView({
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           role: selectedRole,
-          fullName: fullName.trim(),
+          fullName: effectiveName,
           phone,
           otpProof,
-          privacyAccepted,
-          selfieBase64,
+          privacyAccepted: hasSavedBase ? true : privacyAccepted,
+          selfieBase64: effectiveSelfie || undefined,
           livenessScore: 100,
           ...(selectedRole === "driver"
             ? {
@@ -493,7 +529,8 @@ export function AuthView({
 
             {errMsg && <div className="statusBanner error">{errMsg}</div>}
 
-            <button
+          {!selectedRoleAlreadySaved && (
+          <button
               type="button"
               className="btnPrimary"
               disabled={busy}
@@ -524,7 +561,8 @@ export function AuthView({
 
             {errMsg && <div className="statusBanner error">{errMsg}</div>}
 
-            <button
+          {!selectedRoleAlreadySaved && (
+          <button
               type="button"
               className="btnPrimary"
               disabled={busy}
@@ -560,6 +598,10 @@ export function AuthView({
     vaultSnapshot.phone &&
       (vaultSnapshot.entries.passenger || vaultSnapshot.entries.driver || vaultSnapshot.entries.admin)
   );
+  const isBaseIdentityRegistered = Boolean(hasAnySavedProfile || serverBaseIdentity);
+  const bothRolesAlreadySaved = Boolean(hasSavedPassenger && hasSavedDriver);
+  const selectedRoleAlreadySaved =
+    publicTab === "signup_driver" ? hasSavedDriver : hasSavedPassenger;
 
   const cameraModalTitle =
     cameraTarget === "selfie"
@@ -655,7 +697,8 @@ size={42}
         </div>
       )}
 
-      <div className="roleTabs" style={{ gridTemplateColumns: "1fr 1fr", marginBottom: 2 }}>
+      {!bothRolesAlreadySaved && (
+        <div className="roleTabs" style={{ gridTemplateColumns: "1fr 1fr", marginBottom: 2 }}>
         <button
           type="button"
           className={publicTab === "signup_passenger" ? "roleTab active" : "roleTab"}
@@ -675,12 +718,16 @@ size={42}
           }}
         >
           Alta Conductor
-        </button>
-      </div>
+          </button>
+        </div>
+        )}
 
-      <div style={{ display: "grid", gap: 11 }}>
-        <div>
-          <label className="fieldLabel" htmlFor="ruta-fullname">
+        {!bothRolesAlreadySaved && (
+        <div style={{ display: "grid", gap: 11 }}>
+        {!isBaseIdentityRegistered && (
+          <>
+          <div>
+            <label className="fieldLabel" htmlFor="ruta-fullname">
             1. Nombre completo *
           </label>
           <input
@@ -866,7 +913,10 @@ size={42}
           </div>
         </div>
 
-        {publicTab === "signup_driver" && (
+        </>
+          )}
+
+          {publicTab === "signup_driver" && !hasSavedDriver && (
           <div style={{ display: "grid", gap: 10 }}>
             {existingDriverHasDocs && (
               <div className="statusBanner ok">
@@ -1085,9 +1135,10 @@ size={42}
               <CarPlateExampleIllustration />
             </div>
           </div>
-        )}
+          )}
 
-        <label
+          {!isBaseIdentityRegistered && (
+          <label
           style={{
             display: "flex",
             alignItems: "flex-start",
@@ -1109,12 +1160,14 @@ size={42}
           />
           <span>
             Acepto el aviso de privacidad y el guardado permanente de mi registro único en Chofí.
-          </span>
-        </label>
+            </span>
+          </label>
+          )}
 
         {errMsg && <div className="statusBanner error">{errMsg}</div>}
 
-        <button
+          {!selectedRoleAlreadySaved && (
+          <button
           type="button"
           className="btnPrimary"
           disabled={busy}
@@ -1125,8 +1178,11 @@ size={42}
             : publicTab === "signup_driver"
               ? "Guardar registro permanente de Conductor"
               : "Guardar registro permanente e ingresar"}
-        </button>
-      </div>
+          </button>
+          )}
+        </div>
+        )}
+        {bothRolesAlreadySaved && errMsg && <div className="statusBanner error">{errMsg}</div>}
     </div>
   );
 }
