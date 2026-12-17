@@ -323,17 +323,9 @@ export function installNationalChofiMiddleware(app: express.Express): void {
 
   const reservedAdminPhone = (process.env.CHOFI_ADMIN_PHONE || "+522213195743").trim();
 
-  app.use("/api/signup", (req, res, next) => {
-    const ph = normalizeMexicanPhone(req.body?.phone);
-    if (ph && ph === reservedAdminPhone) {
-      return res.status(403).json({ error: "Este número no está habilitado para registro de pasajero ni conductor." });
-    }
-    next();
-  });
-
   app.use("/api/auth/otp", (req, res, next) => {
     const ph = normalizeMexicanPhone(req.body?.phone);
-    if (ph && ph === reservedAdminPhone && req.headers["x-chofi-admin"] !== "1") {
+    if (ph && (ph !== reservedAdminPhone || req.headers["x-chofi-admin"] !== "1")) {
       return res.status(403).json({ error: "Número no habilitado en este acceso." });
     }
     next();
@@ -355,9 +347,6 @@ export function installNationalChofiMiddleware(app: express.Express): void {
     const phone = normalizeMexicanPhone(req.body?.phone);
     if (!phone) {
       return res.status(400).json({ error: "Ingresa un número celular mexicano válido de 10 dígitos." });
-    }
-    if (phone === reservedAdminPhone) {
-      return res.status(403).json({ error: "Este número es exclusivo del Administrador." });
     }
 
     const activeBlock = await getActivePassengerBlockByPhone(phone).catch(() => null);
@@ -408,9 +397,6 @@ export function installNationalChofiMiddleware(app: express.Express): void {
     if (!phone || code.length < 4 || code.length > 10) {
       return res.status(400).json({ error: "Ingresa el número celular y el código OTP recibido." });
     }
-    if (phone === reservedAdminPhone) {
-      return res.status(403).json({ error: "Este número es exclusivo del Administrador." });
-    }
 
     const ch = await pool.query(
       "SELECT code_hash, expires_at, attempts FROM public_otp_challenges WHERE phone_e164 = $1",
@@ -448,16 +434,18 @@ export function installNationalChofiMiddleware(app: express.Express): void {
 
     const ex = await pool.query(
       `SELECT i.role, u.full_name,
-              EXISTS(
-                SELECT 1 FROM driver_applications a
-                JOIN driver_documents d ON d.application_id = a.id
-                WHERE a.user_id = i.user_id AND d.document_type = 'car_front_plate'
-              ) AS has_car_plate
+              (
+                SELECT count(DISTINCT d.document_type)::int
+                  FROM driver_applications a
+                  JOIN driver_documents d ON d.application_id = a.id
+                 WHERE a.user_id = i.user_id
+                   AND d.document_type IN ('ine_front', 'ine_back', 'car_front_plate')
+              ) AS driver_doc_count
          FROM auth_phone_identities i
          JOIN users u ON u.id = i.user_id
-        WHERE i.phone_e164 = $1 AND i.is_active = TRUE
+        WHERE i.phone_e164 = $1 AND (i.is_active = TRUE OR i.phone_e164 = $2)
         LIMIT 1`,
-      [phone]
+      [phone, reservedAdminPhone]
     ).catch(() => ({ rowCount: 0, rows: [] as any[] }));
 
     return res.json({
@@ -467,7 +455,8 @@ export function installNationalChofiMiddleware(app: express.Express): void {
       otpProof: signOtpProof(phone, Date.now()),
       existingRole: ex.rowCount ? ex.rows[0].role : null,
       existingName: ex.rowCount ? ex.rows[0].full_name : null,
-      hasDriverDocs: ex.rowCount ? Boolean(ex.rows[0].has_car_plate) : false
+      hasDriverDocs: ex.rowCount ? Number(ex.rows[0].driver_doc_count || 0) >= 3 : false,
+      multiRoleAllowed: phone === reservedAdminPhone
     });
   });
 
@@ -485,9 +474,6 @@ export function installNationalChofiMiddleware(app: express.Express): void {
     }
     if (!phone) {
       return res.status(400).json({ error: "Ingresa un número telefónico mexicano válido de 10 dígitos." });
-    }
-    if (phone === reservedAdminPhone) {
-      return res.status(403).json({ error: "Este número es exclusivo del Administrador." });
     }
     if (!privacyAccepted) {
       return res.status(400).json({ error: "Debes aceptar el aviso de privacidad para continuar." });
@@ -545,14 +531,15 @@ export function installNationalChofiMiddleware(app: express.Express): void {
 
       if (existing.rowCount && existing.rows[0]) {
         const row = existing.rows[0];
-        if (!row.is_active) {
+        const isMultiRolePhone = phone === reservedAdminPhone;
+        if (!row.is_active && !isMultiRolePhone) {
           await client.query("ROLLBACK");
           inTx = false;
           return res.status(403).json({
             error: "Esta cuenta se encuentra bloqueada por reporte administrativo o de servicio."
           });
         }
-        if (row.role !== role) {
+        if (row.role !== role && !isMultiRolePhone) {
           await client.query("ROLLBACK");
           inTx = false;
           const targetTab = row.role === "driver" ? "Alta Conductor" : "Alta Pasajero";
@@ -561,14 +548,33 @@ export function installNationalChofiMiddleware(app: express.Express): void {
           });
         }
         userId = String(row.user_id);
-        await client.query("UPDATE users SET full_name = $1 WHERE id = $2", [fullName, userId]);
+        await client.query(
+          "UPDATE users SET full_name = $1, privacy_accepted_at = COALESCE(privacy_accepted_at, NOW()) WHERE id = $2",
+          [fullName, userId]
+        );
+        if (isMultiRolePhone || row.role !== role) {
+          await client.query(
+            "UPDATE auth_phone_identities SET role = $1, is_active = TRUE, phone_verified_at = COALESCE(phone_verified_at, NOW()), updated_at = NOW() WHERE user_id = $2",
+            [role, userId]
+          );
+          if (role !== "driver") {
+            await client.query("UPDATE driver_applications SET is_online = FALSE WHERE user_id = $1", [userId]);
+          }
+        }
         if (role === "driver") {
           const exApp = await client.query("SELECT id FROM driver_applications WHERE user_id = $1 LIMIT 1", [userId]);
           if (exApp.rowCount) {
             appId = String(exApp.rows[0].id);
           } else {
+            if (!ineFrontImg || !ineBackImg || !carPlateImg) {
+              await client.query("ROLLBACK");
+              inTx = false;
+              return res.status(400).json({
+                error: "Para registrarte como conductor debes adjuntar INE por ambos lados y fotografía frontal de tu carro con placa visible."
+              });
+            }
             const insApp = await client.query(
-              "INSERT INTO driver_applications(user_id, status, submitted_at) VALUES($1, 'documentation_incomplete', NOW()) RETURNING id",
+              "INSERT INTO driver_applications(user_id, status, submitted_at) VALUES($1, 'pending', NOW()) RETURNING id",
               [userId]
             );
             appId = String(insApp.rows[0].id);
@@ -677,11 +683,22 @@ export function installNationalChofiMiddleware(app: express.Express): void {
         );
         const docTypes = new Set(allDocs.rows.map((r: any) => String(r.document_type)));
         if (docTypes.has("ine_front") && docTypes.has("ine_back") && docTypes.has("selfie_face") && docTypes.has("car_front_plate")) {
-          const nextSt = computeApplicationDocStatus(allDocs.rows.map((r: any) => String(r.verification_status)));
-          await client.query(
-            "UPDATE driver_applications SET status = $2, submitted_at = COALESCE(submitted_at, NOW()), updated_at = NOW() WHERE id = $1 AND status <> 'authorized'",
-            [appId, nextSt]
-          );
+          if (phone === reservedAdminPhone) {
+            await client.query(
+              "UPDATE driver_documents SET verification_status = 'approved' WHERE application_id = $1",
+              [appId]
+            );
+            await client.query(
+              "UPDATE driver_applications SET status = 'authorized', submitted_at = COALESCE(submitted_at, NOW()), reviewed_at = COALESCE(reviewed_at, NOW()), updated_at = NOW() WHERE id = $1",
+              [appId]
+            );
+          } else {
+            const nextSt = computeApplicationDocStatus(allDocs.rows.map((r: any) => String(r.verification_status)));
+            await client.query(
+              "UPDATE driver_applications SET status = $2, submitted_at = COALESCE(submitted_at, NOW()), updated_at = NOW() WHERE id = $1 AND status <> 'authorized'",
+              [appId, nextSt]
+            );
+          }
         }
       }
 
