@@ -1351,7 +1351,7 @@ mobility.post(
   requireUuidParams("id"),
   asyncHandler(async (req, res) => {
     if (req.auth?.role !== "passenger") {
-     }) return res.status(403).json({ error: "Solo el pasajero puede cancelar desde este endpoint." });
+     return res.status(403).json({ error: "Solo el pasajero puede cancelar desde este endpoint." });
     }
     const client = await pool.connect();
     let prevStatus = "";
