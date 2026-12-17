@@ -41,6 +41,7 @@ interface Props {
   onChangeMapPickTarget: (target: "origin" | "destination") => void;
   onSetOrigin: (pt: MapPoint) => void;
   onLocateGps: () => void;
+  onOpenOriginSearch?: () => void;
   destination: MapPoint | null;
   onSetDestination: (pt: MapPoint | null) => void;
   onActivePolylineChange: (encoded: string) => void;
@@ -57,6 +58,91 @@ const CLIENT_ARCGIS =
   "/arcgis/rest/services/World/GeocodeServer/findAddressCandidates";
 const CLIENT_PHOTON = P_HTTPS + ["photon", "komoot", "io"].join(".") + "/api/";
 
+const CLIENT_ARCGIS_REV =
+  P_HTTPS +
+  ["geocode", "arcgis", "com"].join(".") +
+  "/arcgis/rest/services/World/GeocodeServer/reverseGeocode";
+const CLIENT_NOMINATIM = P_HTTPS + ["nominatim", "openstreetmap", "org"].join(".");
+
+function normMx(s: string): string {
+  return s.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase().trim();
+}
+
+function formatColLabel(col: string): string {
+  const c = col.trim();
+  if (!c) return "";
+  if (/^(col\.?|colonia|fracc\.?|fraccionamiento|unidad|u\.h\.|barrio|residencial|parque|lomas|geovillas|jardines|bosques)/i.test(c)) {
+    return c;
+  }
+  return `Col. ${c}`;
+}
+
+function cleanMxCity(c: string): string {
+  return c
+    .replace(/^Heroica Puebla [Dd]e Zaragoza$/i, "Puebla")
+    .replace(/^Puebla de Zaragoza$/i, "Puebla")
+    .replace(/^Municipio de\s+/i, "")
+    .trim();
+}
+
+function distKmBetween(aLat: number, aLng: number, bLat: number, bLng: number): number {
+  const r = (d: number) => (d * Math.PI) / 180;
+  const dLat = r(bLat - aLat);
+  const dLng = r(bLng - aLng);
+  const h = Math.sin(dLat / 2) ** 2 + Math.cos(r(aLat)) * Math.cos(r(bLat)) * Math.sin(dLng / 2) ** 2;
+  return 2 * 6371 * Math.asin(Math.sqrt(h));
+}
+
+export async function clientReverseGeocode(lat: number, lng: number): Promise<string | null> {
+  const n18Qs = new URLSearchParams({
+    format: "jsonv2",
+    "accept-language": "es",
+    addressdetails: "1",
+    zoom: "18",
+    lat: String(lat),
+    lon: String(lng)
+  });
+  const n15Qs = new URLSearchParams({
+    format: "jsonv2",
+    "accept-language": "es",
+    addressdetails: "1",
+    zoom: "15",
+    lat: String(lat),
+    lon: String(lng)
+  });
+  const arcQs = new URLSearchParams({ f: "json", location: `${lng},${lat}`, langCode: "ES" });
+  const [n18, n15, arc] = await Promise.allSettled([
+    fetch(`${CLIENT_NOMINATIM}/reverse?${n18Qs.toString()}`).then((r) => (r.ok ? r.json() : null)),
+    fetch(`${CLIENT_NOMINATIM}/reverse?${n15Qs.toString()}`).then((r) => (r.ok ? r.json() : null)),
+    fetch(`${CLIENT_ARCGIS_REV}?${arcQs.toString()}`).then((r) => (r.ok ? r.json() : null))
+  ]);
+  const d18 = n18.status === "fulfilled" ? n18.value : null;
+  const d15 = n15.status === "fulfilled" ? n15.value : null;
+  const dArc = arc.status === "fulfilled" ? arc.value : null;
+  const ad18 = d18?.address || {};
+  const ad15 = d15?.address || {};
+  const arcAd = dArc?.address || {};
+
+  const street =
+    [ad18.road, ad18.house_number].filter(Boolean).join(" ").trim() ||
+    String(arcAd.Address || arcAd.ShortLabel || "").trim();
+  const col = String(
+    ad18.neighbourhood || ad18.suburb || ad18.quarter || ad18.residential ||
+    arcAd.Neighborhood || arcAd.District ||
+    ad15.neighbourhood || ad15.suburb || ad15.quarter || ad15.residential || ""
+  ).replace(/\s+\d+$/, "").trim();
+  const city = cleanMxCity(String(ad18.city || ad18.town || arcAd.City || arcAd.Subregion || ""));
+  const cp = String(ad18.postcode || arcAd.Postal || "").trim();
+
+  const parts: string[] = [];
+  if (street) parts.push(street);
+  if (col && (!street || !normMx(street).includes(normMx(col)))) parts.push(formatColLabel(col));
+  if (city) parts.push(city);
+  if (cp) parts.push(`C.P. ${cp}`);
+  if (parts.length > 0) return parts.join(", ");
+  return String(arcAd.Match_addr || d18?.display_name || "").trim() || null;
+}
+
 export async function clientFallbackPlacesSearch(
   query: string,
   lat: number,
@@ -64,36 +150,98 @@ export async function clientFallbackPlacesSearch(
 ): Promise<PlaceCandidate[]> {
   const q = query.trim();
   if (q.length < 2) return [];
-  const arcQs = new URLSearchParams({
+  const coreQ = q
+    .replace(/^(colonia|col\.?|fraccionamiento|fracc\.?|unidad\s+habitacional|u\.?\s*h\.?|barrio|junta\s+auxiliar|residencial)\s+/i, "")
+    .trim() || q;
+  const normCore = normMx(coreQ);
+  const explicitCol = normMx(q) !== normCore;
+
+  const arcLocalQs = new URLSearchParams({
     f: "json",
     SingleLine: q,
     countryCode: "MEX",
     langCode: "ES",
     location: `${lng},${lat}`,
-    maxLocations: "7",
-    outFields: "PlaceName,Place_addr,Match_addr,StAddr,City,Region,Postal"
+    searchExtent: `${(lng - 0.16).toFixed(3)},${(lat - 0.16).toFixed(3)},${(lng + 0.16).toFixed(3)},${(lat + 0.16).toFixed(3)}`,
+    maxLocations: "8",
+    outFields: "PlaceName,Place_addr,Match_addr,StAddr,Nbrhd,District,City,Subregion,Region,Postal,Addr_type"
   });
-  const phQs = new URLSearchParams({ q, lat: String(lat), lon: String(lng), limit: "7" });
-  const [arcRes, phRes] = await Promise.allSettled([
-    fetch(`${CLIENT_ARCGIS}?${arcQs.toString()}`).then((r) => r.json()),
+  const nomQs = new URLSearchParams({
+    format: "jsonv2",
+    countrycodes: "mx",
+    "accept-language": "es",
+    addressdetails: "1",
+    limit: "7",
+    viewbox: `${(lng - 0.38).toFixed(3)},${(lat + 0.38).toFixed(3)},${(lng + 0.38).toFixed(3)},${(lat - 0.38).toFixed(3)}`,
+    bounded: "1",
+    q: coreQ
+  });
+  const phQs = new URLSearchParams({ q: coreQ, lat: String(lat), lon: String(lng), limit: "6" });
+
+  const [arcRes, nomRes, phRes] = await Promise.allSettled([
+    fetch(`${CLIENT_ARCGIS}?${arcLocalQs.toString()}`).then((r) => r.json()),
+    fetch(`${CLIENT_NOMINATIM}/search?${nomQs.toString()}`).then((r) => r.json()),
     fetch(`${CLIENT_PHOTON}?${phQs.toString()}`).then((r) => r.json())
   ]);
-  const out: PlaceCandidate[] = [];
-  const seen = new Set<string>();
+
+  type ScoredItem = { item: PlaceCandidate; col: string; isSettle: boolean; score: number };
+  const raw: Array<{ item: PlaceCandidate; col: string; isSettle: boolean }> = [];
+
+  if (nomRes.status === "fulfilled" && Array.isArray(nomRes.value)) {
+    for (let i = 0; i < nomRes.value.length; i++) {
+      const it = nomRes.value[i];
+      const cy = Number(it?.lat), cx = Number(it?.lon);
+      if (!Number.isFinite(cy) || !Number.isFinite(cx) || cy < 14 || cy > 33.5) continue;
+      const ad = it?.address || {};
+      const col = String(ad.neighbourhood || ad.suburb || ad.quarter || ad.residential || ad.locality || ad.hamlet || "").trim();
+      const st = [ad.road, ad.house_number].filter(Boolean).join(" ").trim();
+      const city = cleanMxCity(String(ad.city || ad.town || ad.county || ""));
+      const cp = String(ad.postcode || "").trim();
+      const isSettle = /^(suburb|neighbourhood|quarter|residential|locality|hamlet)$/.test(String(it?.type || ""));
+      const name = String(it?.name || (isSettle && col ? formatColLabel(col) : "") || st || col || "Ubicación").trim();
+      const addr = [
+        name,
+        st && normMx(st) !== normMx(name) ? st : "",
+        col && !normMx(name).includes(normMx(col)) ? formatColLabel(col) : "",
+        city,
+        cp ? `C.P. ${cp}` : ""
+      ].filter(Boolean).join(", ");
+      raw.push({
+        item: { placeId: `nom_${i}_${cy.toFixed(5)}_${cx.toFixed(5)}`, name, address: addr || name, location: { latitude: cy, longitude: cx }, types: ["geocode"] },
+        col,
+        isSettle
+      });
+    }
+  }
+
   if (arcRes.status === "fulfilled" && Array.isArray(arcRes.value?.candidates)) {
     for (let i = 0; i < arcRes.value.candidates.length; i++) {
       const c = arcRes.value.candidates[i];
       const cy = Number(c?.location?.y), cx = Number(c?.location?.x);
       if (!Number.isFinite(cy) || !Number.isFinite(cx) || cy < 14 || cy > 33.5) continue;
       const attrs = c?.attributes || {};
-      const addr = String(attrs.Place_addr || c?.address || attrs.Match_addr || "").trim();
-      const name = String(attrs.PlaceName || attrs.StAddr || addr.split(",")[0] || "Ubicación").trim();
-      const key = `${name.toLowerCase()}|${cy.toFixed(3)}|${cx.toFixed(3)}`;
-      if (seen.has(key)) continue;
-      seen.add(key);
-      out.push({ placeId: `arc_${i}_${cy.toFixed(5)}_${cx.toFixed(5)}`, name, address: addr || name, location: { latitude: cy, longitude: cx }, types: ["geocode"] });
+      const col = String(attrs.Nbrhd || attrs.District || "").replace(/\s+\d+$/, "").trim();
+      const st = String(attrs.StAddr || "").trim();
+      const city = cleanMxCity(String(attrs.City || attrs.Subregion || ""));
+      const cp = String(attrs.Postal || "").trim();
+      const isSettle = /^(Neighborhood|Locality|District)$/i.test(String(attrs.Addr_type || ""));
+      const fallback = String(attrs.Place_addr || c?.address || attrs.Match_addr || "").split(",")[0]?.trim() || "";
+      const name = String(attrs.PlaceName || (isSettle && col ? formatColLabel(col) : "") || st || col || fallback || "Ubicación").trim();
+      const addr = [
+        name,
+        st && normMx(st) !== normMx(name) ? st : "",
+        col && !normMx(name).includes(normMx(col)) ? formatColLabel(col) : "",
+        city,
+        cp ? `C.P. ${cp}` : ""
+      ].filter(Boolean).join(", ");
+      raw.push({
+        item: { placeId: `arc_${i}_${cy.toFixed(5)}_${cx.toFixed(5)}`, name, address: addr || name, location: { latitude: cy, longitude: cx }, types: ["geocode"] },
+        col,
+        isSettle
+      });
     }
   }
+
   if (phRes.status === "fulfilled" && Array.isArray(phRes.value?.features)) {
     for (let i = 0; i < phRes.value.features.length; i++) {
       const f = phRes.value.features[i];
@@ -102,15 +250,46 @@ export async function clientFallbackPlacesSearch(
       const p = f?.properties || {};
       if (p.countrycode && String(p.countrycode).toUpperCase() !== "MX") continue;
       const st = [p.street, p.housenumber].filter(Boolean).join(" ").trim();
-      const name = String(p.name || st || p.district || p.city || "Ubicación").trim();
-      const addr = [name, p.name && st && p.name !== st ? st : "", p.district || "", p.city || "", p.state || ""].filter(Boolean).join(", ");
-      const key = `${name.toLowerCase()}|${cy.toFixed(3)}|${cx.toFixed(3)}`;
-      if (seen.has(key)) continue;
-      seen.add(key);
-      out.push({ placeId: `ph_${i}_${cy.toFixed(5)}_${cx.toFixed(5)}`, name, address: addr || name, location: { latitude: cy, longitude: cx }, types: ["geocode"] });
+      const col = String(p.district || p.locality || "").trim();
+      const city = cleanMxCity(String(p.city || p.county || ""));
+      const cp = String(p.postcode || "").trim();
+      const name = String(p.name || st || (col ? formatColLabel(col) : "") || city || "Ubicación").trim();
+      const addr = [
+        name,
+        p.name && st && p.name !== st ? st : "",
+        col && !normMx(name).includes(normMx(col)) ? formatColLabel(col) : "",
+        city,
+        cp ? `C.P. ${cp}` : ""
+      ].filter(Boolean).join(", ");
+      raw.push({
+        item: { placeId: `ph_${i}_${cy.toFixed(5)}_${cx.toFixed(5)}`, name, address: addr || name, location: { latitude: cy, longitude: cx }, types: ["geocode"] },
+        col,
+        isSettle: false
+      });
     }
   }
-  return out.slice(0, 8);
+
+  const scored: ScoredItem[] = raw.map((r) => {
+    const dKm = distKmBetween(lat, lng, r.item.location.latitude, r.item.location.longitude);
+    let score = dKm <= 16 ? 115 - dKm * 3.8 : 45 - Math.min(75, dKm * 0.8);
+    const nCol = normMx(r.col);
+    const nName = normMx(r.item.name);
+    if (nCol && nCol.includes(normCore)) score += explicitCol ? 70 : 45;
+    if (nName.includes(normCore)) score += r.isSettle ? 55 : 30;
+    return { ...r, score };
+  });
+  scored.sort((a, b) => b.score - a.score);
+
+  const out: PlaceCandidate[] = [];
+  const seen = new Set<string>();
+  for (const s of scored) {
+    const key = `${normMx(s.item.name)}|${normMx(s.col)}|${s.item.location.latitude.toFixed(3)}|${s.item.location.longitude.toFixed(3)}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(s.item);
+    if (out.length >= 8) break;
+  }
+  return out;
 }
 
 export function PassengerView({
@@ -122,6 +301,7 @@ export function PassengerView({
   onChangeMapPickTarget,
   onSetOrigin,
   onLocateGps,
+  onOpenOriginSearch,
   destination,
   onSetDestination,
   onActivePolylineChange,
@@ -306,9 +486,7 @@ export function PassengerView({
               onToast(
                 "🚘",
                 "Confirmación inmediata",
-                `${fresh.driver_name || "Conductor autorizado"} aceptó tu viaje ($${Number(
-                  fresh.quoted_price_mxn
-                ).toFixed(2)} MXN congelados).`
+                `${fresh.driver_name || "Conductor autorizado"} aceptó tu viaje.`
               );
             } else if (fresh.status === "in_progress") {
               onToast("🛣️", "Viaje en curso", `Rumbo a ${fresh.destination_label}`);
@@ -833,13 +1011,10 @@ export function PassengerView({
           <div>
             <b>Destino:</b> {activeRide.destination_label}
           </div>
-          <div style={{ display: "flex", justifyContent: "space-between", marginTop: 4 }}>
-            <span>
-              Distancia: <b>{((activeRide.route_meters || 0) / 1000).toFixed(3)} km</b> ·{" "}
-              <b>{activeRide.passenger_count || 1}</b> pasajero(s)
-            </span>
-            <strong style={{ color: "#0f172a", fontSize: 15 }}>
-              ${Number(activeRide.quoted_price_mxn).toFixed(2)} MXN
+          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginTop: 4 }}>
+            <span style={{ color: "#64748b", fontSize: 12 }}>Total del viaje</span>
+            <strong style={{ color: "#0f172a", fontSize: 16 }}>
+              ${Math.round(Number(activeRide.quoted_price_mxn))} MXN
             </strong>
           </div>
         </div>
@@ -1201,6 +1376,48 @@ export function PassengerView({
   return (
     <div className="card" style={{ display: "grid", gap: 12 }}>
       <UserStatsBanner role="passenger" refreshTrigger={historyRides.length} />
+
+      <div
+        style={{
+          background: "#f8fafc",
+          border: "1.5px solid #cbd5e1",
+          borderRadius: 14,
+          padding: "9px 11px",
+          display: "grid",
+          gap: 5
+        }}
+      >
+        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 6 }}>
+          <span className="fieldLabel" style={{ marginBottom: 0, color: "#059669" }}>
+            📍 Inicio (Punto de partida)
+          </span>
+          <div style={{ display: "flex", gap: 5 }}>
+            <button
+              type="button"
+              className="ghostBtn"
+              style={{ padding: "3px 8px", fontSize: 11 }}
+              onClick={onLocateGps}
+            >
+              Ubicación actual
+            </button>
+            {onOpenOriginSearch && (
+              <button
+                type="button"
+                className="ghostBtn"
+                style={{ padding: "3px 8px", fontSize: 11 }}
+                onClick={onOpenOriginSearch}
+              >
+                Escribir inicio
+              </button>
+            )}
+          </div>
+        </div>
+        <div style={{ fontSize: 13.5, fontWeight: 800, color: "#0f172a", lineHeight: 1.3 }}>
+          {gpsStatus === "locating" && origin.source === "default"
+            ? "Detectando tu calle y colonia actual…"
+            : origin.label}
+        </div>
+      </div>
       <div>
         <label className="fieldLabel" htmlFor="ruta-dest-input">
           Destino
@@ -1306,7 +1523,7 @@ export function PassengerView({
 
       {quoting && (
         <div style={{ fontSize: 12.5, fontWeight: 700, color: "#059669" }}>
-          Calculando ruta real por carretera y casetas…
+          Calculando viaje…
         </div>
       )}
 
@@ -1324,7 +1541,7 @@ export function PassengerView({
           {quotes.length > 1 && (
             <div style={{ display: "grid", gap: 6 }}>
               <span className="fieldLabel" style={{ marginBottom: 0 }}>
-                Rutas alternativas por carretera ({quotes.length})
+                Opciones de ruta ({quotes.length})
               </span>
               {quotes.map((q, idx) => (
                 <button
@@ -1343,11 +1560,9 @@ export function PassengerView({
                   }}
                 >
                   <span>
-                    Ruta {idx + 1}
-                    {q.description ? ` (${q.description})` : ""}:{" "}
-                    {(q.distanceMeters / 1000).toFixed(3)} km · {formatDurationLabel(q.duration)}
-                  </span>
-                  <b>${q.priceMxn.toFixed(2)} MXN</b>
+                  Opción {idx + 1} · {formatDurationLabel(q.duration)}
+                </span>
+                <b>${Math.round(q.priceMxn)} MXN</b>
                 </button>
               ))}
             </div>
@@ -1387,16 +1602,14 @@ export function PassengerView({
           )}
 
           <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-            <div style={{ fontSize: 12.5, color: "#334155" }}>
+            <div style={{ fontSize: 13, color: "#334155" }}>
               <div>
-                <b>{(selectedQuote.distanceMeters / 1000).toFixed(3)} km</b> ({selectedQuote.distanceMeters} m reales)
+                <b>{formatDurationLabel(selectedQuote.duration)}</b> · {(selectedQuote.distanceMeters / 1000).toFixed(1)} km
               </div>
-              <div>
-                {formatDurationLabel(selectedQuote.duration)} · {selectedQuote.description || "Tarifa escalonada + casetas (redondeo ↑)"}
-              </div>
+              <div style={{ fontSize: 11.5, color: "#64748b" }}>Total a pagar</div>
             </div>
-            <strong style={{ fontSize: 20, color: "#0f172a" }}>
-              ${selectedQuote.priceMxn.toFixed(2)} MXN
+            <strong style={{ fontSize: 21, color: "#0f172a" }}>
+              ${Math.round(selectedQuote.priceMxn)} MXN
             </strong>
           </div>
 
@@ -1408,7 +1621,7 @@ export function PassengerView({
           >
             {requestingRide
               ? "Publicando solicitud…"
-              : `Solicitar unidad · $${selectedQuote.priceMxn.toFixed(2)} MXN`}
+              : `Solicitar viaje · ${Math.round(selectedQuote.priceMxn)} MXN`}
           </button>
         </div>
       )}
