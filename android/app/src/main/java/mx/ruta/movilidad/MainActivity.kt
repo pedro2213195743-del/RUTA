@@ -305,7 +305,12 @@ class MainActivity : AppCompatActivity() {
                 defaultApiBase = apiBase,
                 isTrustedCaller = { currentMainFrameTrusted },
                 onSetPrivacyScreen = { enabled -> applyPrivacyScreen(enabled) },
-onEnsureBackground = { runOnUiThread { ensureUnrestrictedBackgroundExecution() } }
+                onEnsureBackground = { runOnUiThread { ensureUnrestrictedBackgroundExecution() } },
+                onEvalJs = { jsCode ->
+                    if (::webView.isInitialized && currentMainFrameTrusted) {
+                        webView.post { webView.evaluateJavascript(jsCode, null) }
+                    }
+                }
             ),
             "RutaNative"
         )
