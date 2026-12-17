@@ -14,6 +14,9 @@ import android.location.LocationManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.PowerManager
+import android.provider.Settings
+import android.webkit.CookieManager
 import android.provider.MediaStore
 import android.util.Base64
 import android.view.WindowManager
@@ -301,7 +304,8 @@ class MainActivity : AppCompatActivity() {
                 context = this,
                 defaultApiBase = apiBase,
                 isTrustedCaller = { currentMainFrameTrusted },
-                onSetPrivacyScreen = { enabled -> applyPrivacyScreen(enabled) }
+                onSetPrivacyScreen = { enabled -> applyPrivacyScreen(enabled) },
+onEnsureBackground = { runOnUiThread { ensureUnrestrictedBackgroundExecution() } }
             ),
             "RutaNative"
         )
@@ -444,7 +448,49 @@ class MainActivity : AppCompatActivity() {
 
         RutaPushDispatcher.register(pushEventListener)
         requestNeededPermissions()
+ensureUnrestrictedBackgroundExecution()
     }
+
+private fun ensureUnrestrictedBackgroundExecution() {
+runCatching {
+val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
+if (!pm.isIgnoringBatteryOptimizations(packageName)) {
+val intent = Intent(
+Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
+Uri.parse("package:$packageName")
+)
+startActivity(intent)
+}
+}
+runCatching {
+val hasOpenProfile = !getSharedPreferences("ruta_profile", Context.MODE_PRIVATE)
+.getString("open_session", "")
+.isNullOrBlank()
+if (hasOpenProfile) {
+ContextCompat.startForegroundService(
+this,
+Intent(this, RutaKeepAliveService::class.java).apply {
+action = RutaKeepAliveService.ACTION_START
+}
+)
+}
+}
+}
+
+override fun onResume() {
+super.onResume()
+if (::webView.isInitialized) {
+webView.resumeTimers()
+}
+}
+
+override fun onPause() {
+super.onPause()
+if (::webView.isInitialized) {
+webView.resumeTimers()
+}
+runCatching { CookieManager.getInstance().flush() }
+}
 
     private fun requestNeededPermissions() {
         val perms = mutableListOf<String>()
