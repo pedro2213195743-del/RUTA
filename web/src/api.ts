@@ -455,7 +455,7 @@ export const api = {
   searchPlaces: (query: string, bias?: { latitude: number; longitude: number }) =>
     verifiedMaps.search(query, bias),
 
-  reverseGeocode: (latitude, longitude) =>
+  reverseGeocode: (latitude: number, longitude: number) =>
     verifiedMaps.reverse(latitude, longitude),
 
   getCoverageMunicipalities: (params?: { state?: string; q?: string }) => {
