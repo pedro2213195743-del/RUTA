@@ -8,6 +8,8 @@ const ARCGIS_GEOCODE = PROTO + ["geocode", "arcgis", "com"].join(".") + "/arcgis
 const PHOTON_API = PROTO + ["photon", "komoot", "io"].join(".") + "/api/";
 const NOMINATIM_ORIGIN = PROTO + ["nominatim", "openstreetmap", "org"].join(".");
 const OSRM_ORIGIN = PROTO + ["router", "project-osrm", "org"].join(".");
+const INEGI_WMS_ORIGIN = PROTO + ["gaia", "inegi", "org", "mx"].join(".") + "/geoserver/pi_cartur/wms";
+const INEGI_REF = PROTO + ["gaia", "inegi", "org", "mx"].join(".") + "/mdm6/";
 const GP_ORIGIN = PROTO + ["places", "googleapis", "com"].join(".");
 const GM_ORIGIN = PROTO + ["maps", "googleapis", "com"].join(".");
 const GR_ORIGIN = PROTO + ["routes", "googleapis", "com"].join(".");
@@ -19,6 +21,105 @@ const HTTP_HEADERS = {
 };
 
 type OsmPlaceRef = { n: string; a: string; y: number; x: number };
+
+const ROMAN_OR_ACRONYM = new Set([
+  "I", "II", "III", "IV", "V", "VI", "VII", "VIII", "IX", "X",
+  "INFONAVIT", "FOVISSSTE", "ISSSTE", "IMSS", "BUAP", "CAPU", "SNTE", "CFE", "PEMEX", "UNAM", "IPN"
+]);
+const LOWER_WORDS = new Set(["de", "del", "la", "las", "el", "los", "y", "e", "a", "en"]);
+
+function titleCaseMx(raw: string): string {
+  const words = raw.trim().split(/\s+/).filter(Boolean);
+  return words
+    .map((w, idx) => {
+      const up = w.toUpperCase();
+      if (ROMAN_OR_ACRONYM.has(up)) return up;
+      const low = w.toLowerCase();
+      if (idx > 0 && LOWER_WORDS.has(low)) return low;
+      return low.charAt(0).toUpperCase() + low.slice(1);
+    })
+    .join(" ");
+}
+
+type CachedColonia = { colonia: string; cp: string; ts: number };
+const coloniaCache = new Map<string, CachedColonia>();
+const COLONIA_TTL_MS = 24 * 60 * 60 * 1000;
+
+async function fetchInegiFeatures(
+  origFetch: typeof fetch,
+  lat: number,
+  lon: number,
+  deltaDeg: number,
+  bufferPx?: string
+): Promise<Array<Record<string, unknown>>> {
+  const params: Record<string, string> = {
+    SERVICE: "WMS",
+    VERSION: "1.1.1",
+    REQUEST: "GetFeatureInfo",
+    LAYERS: "pi_cartur:as",
+    QUERY_LAYERS: "pi_cartur:as",
+    SRS: "EPSG:4326",
+    BBOX: `${(lon - deltaDeg).toFixed(6)},${(lat - deltaDeg).toFixed(6)},${(lon + deltaDeg).toFixed(6)},${(lat + deltaDeg).toFixed(6)}`,
+    WIDTH: "101",
+    HEIGHT: "101",
+    X: "50",
+    Y: "50",
+    INFO_FORMAT: "application/json",
+    FEATURE_COUNT: "8"
+  };
+  if (bufferPx) params.BUFFER = bufferPx;
+  const qs = new URLSearchParams(params);
+  const r = await origFetch(`${INEGI_WMS_ORIGIN}?${qs.toString()}`, {
+    method: "GET",
+    headers: { ...HTTP_HEADERS, Referer: INEGI_REF },
+    signal: AbortSignal.timeout(2200)
+  });
+  if (!r.ok) return [];
+  const data = (await r.json().catch(() => ({}))) as any;
+  const feats = Array.isArray(data?.features) ? data.features : [];
+  return feats.map((f: any) => (f?.properties && typeof f.properties === "object" ? f.properties : {}));
+}
+
+function extractValidColonia(propsList: Array<Record<string, unknown>>): { colonia: string; cp: string } | null {
+  for (const p of propsList) {
+    const rawName = String(p.nom_asen || "").trim();
+    const rawTipo = String(p.tipo || "").trim().toUpperCase();
+    const rawCp = String(p.cp || "").trim();
+    if (!rawName || rawName.toUpperCase() === "NINGUNO") continue;
+    if (!rawTipo || rawTipo === "NINGUNO") continue;
+    const cp = /^\d{5}$/.test(rawCp) && rawCp !== "00000" ? rawCp : "";
+    return { colonia: titleCaseMx(rawName), cp };
+  }
+  return null;
+}
+
+async function resolveOfficialInegiColonia(
+  origFetch: typeof fetch,
+  lat: number,
+  lon: number
+): Promise<{ colonia: string; cp: string }> {
+  if (!isValidMexicoCoordinate(lat, lon)) return { colonia: "", cp: "" };
+  const key = `${lat.toFixed(4)},${lon.toFixed(4)}`;
+  const cached = coloniaCache.get(key);
+  if (cached && Date.now() - cached.ts < COLONIA_TTL_MS) {
+    return { colonia: cached.colonia, cp: cached.cp };
+  }
+
+  const [exactRes, nearRes] = await Promise.allSettled([
+    fetchInegiFeatures(origFetch, lat, lon, 0.0004),
+    fetchInegiFeatures(origFetch, lat, lon, 0.0035, "16")
+  ]);
+
+  const exactList = exactRes.status === "fulfilled" ? exactRes.value : [];
+  const nearList = nearRes.status === "fulfilled" ? nearRes.value : [];
+
+  const hit = extractValidColonia(exactList) || extractValidColonia(nearList) || { colonia: "", cp: "" };
+  if (hit.colonia) {
+    if (coloniaCache.size > 4000) coloniaCache.clear();
+    coloniaCache.set(key, { colonia: hit.colonia, cp: hit.cp, ts: Date.now() });
+  }
+  return hit;
+}
 
 function sliceUtf8(str: string, maxBytes: number): string {
   const clean = str.trim();
@@ -100,7 +201,11 @@ function cleanCityName(city: string): string {
 function formatColoniaTag(col: string): string {
   const c = col.trim();
   if (!c) return "";
-  if (/^(col\.?|colonia|fracc\.?|fraccionamiento|unidad|u\.h\.|barrio|residencial|parque|lomas|geovillas|jardines|bosques)/i.test(c)) {
+  if (
+    /^(col\.?|colonia|fracc\.?|fraccionamiento|unidad|u\.?\s*h\.?|barrio|residencial|parque|lomas|geovillas|jardines|bosques|villas|rinconada|infonavit|fovissste)\b/i.test(
+      c
+    )
+  ) {
     return c;
   }
   return `Col. ${c}`;
@@ -118,7 +223,11 @@ function haversineKm(lat1: number, lon1: number, lat2: number, lon2: number): nu
 
 type UnifiedHit = {
   name: string;
+  street: string;
   colonia: string;
+  city: string;
+  state: string;
+  cp: string;
   address: string;
   lat: number;
   lng: number;
@@ -202,11 +311,17 @@ async function searchArcGis(
     const state = String(attrs.Region || "").trim();
     const cp = String(attrs.Postal || "").trim();
     const fallbackFirst = String(attrs.Place_addr || c?.address || attrs.Match_addr || "").split(",")[0]?.trim() || "";
-    const rawMain = String(attrs.PlaceName || (isSettlement && colonia ? formatColoniaTag(colonia) : "") || street || colonia || fallbackFirst || "Ubicación").trim();
+    const rawMain = String(
+      attrs.PlaceName || (isSettlement && colonia ? formatColoniaTag(colonia) : "") || street || colonia || fallbackFirst || "Ubicación"
+    ).trim();
     const full = buildMexicanAddress(rawMain, street, colonia, city, state, cp);
     out.push({
       name: rawMain,
+      street,
       colonia,
+      city,
+      state,
+      cp,
       address: full || rawMain,
       lat,
       lng,
@@ -263,7 +378,11 @@ async function searchNominatim(
     const full = buildMexicanAddress(main, street, colonia, city, state, cp);
     out.push({
       name: main,
+      street,
       colonia,
+      city,
+      state,
+      cp,
       address: full || String(it?.display_name || main),
       lat,
       lng,
@@ -312,7 +431,11 @@ async function searchPhoton(
     const full = buildMexicanAddress(main, street, colonia, city, state, cp);
     out.push({
       name: main,
+      street,
       colonia,
+      city,
+      state,
+      cp,
       address: full || main,
       lat,
       lng,
@@ -388,18 +511,41 @@ async function searchMexicoPlaces(
   scored.sort((a, b) => b.score - a.score);
 
   const seen = new Set<string>();
-  const deduped: UnifiedHit[] = [];
+  const candidates: UnifiedHit[] = [];
   for (const { it } of scored) {
-    const key = `${normText(it.name)}|${normText(it.colonia)}|${it.lat.toFixed(3)}|${it.lng.toFixed(3)}`;
+    const key = `${normText(it.name)}|${it.lat.toFixed(3)}|${it.lng.toFixed(3)}`;
     if (seen.has(key)) continue;
     seen.add(key);
-    deduped.push(it);
-    if (deduped.length >= 10) break;
+    candidates.push({ ...it });
+    if (candidates.length >= 8) break;
   }
-  return deduped;
+
+  await Promise.allSettled(
+    candidates.slice(0, 6).map(async (item) => {
+      if (item.isSettlement) return;
+      const official = await resolveOfficialInegiColonia(origFetch, item.lat, item.lng);
+      if (official.colonia) {
+        item.colonia = official.colonia;
+        if (official.cp) item.cp = official.cp;
+        item.address = buildMexicanAddress(
+          item.name,
+          item.street,
+          item.colonia,
+          item.city,
+          item.state,
+          item.cp
+        );
+      }
+    })
+  );
+
+  return candidates;
 }
 
 async function reverseGeocodeMexico(origFetch: typeof fetch, lat: string, lon: string): Promise<string> {
+  const numLat = Number(lat);
+  const numLon = Number(lon);
+
   const qs18 = new URLSearchParams({
     format: "jsonv2",
     "accept-language": "es",
@@ -422,7 +568,7 @@ async function reverseGeocodeMexico(origFetch: typeof fetch, lat: string, lon: s
     langCode: "ES"
   });
 
-  const [n18Res, n15Res, arcRes] = await Promise.allSettled([
+  const [n18Res, n15Res, arcRes, inegiRes] = await Promise.allSettled([
     origFetch(`${NOMINATIM_ORIGIN}/reverse?${qs18.toString()}`, {
       method: "GET",
       headers: HTTP_HEADERS,
@@ -437,12 +583,14 @@ async function reverseGeocodeMexico(origFetch: typeof fetch, lat: string, lon: s
       method: "GET",
       headers: HTTP_HEADERS,
       signal: AbortSignal.timeout(4000)
-    }).then((r) => (r.ok ? r.json() : null))
+    }).then((r) => (r.ok ? r.json() : null)),
+    resolveOfficialInegiColonia(origFetch, numLat, numLon)
   ]);
 
   const d18 = n18Res.status === "fulfilled" ? (n18Res.value as any) : null;
   const d15 = n15Res.status === "fulfilled" ? (n15Res.value as any) : null;
   const dArc = arcRes.status === "fulfilled" ? (arcRes.value as any) : null;
+  const dInegi = inegiRes.status === "fulfilled" ? inegiRes.value : { colonia: "", cp: "" };
 
   const ad18 = d18?.address || {};
   const ad15 = d15?.address || {};
@@ -454,19 +602,22 @@ async function reverseGeocodeMexico(origFetch: typeof fetch, lat: string, lon: s
     String(d18?.name || "").trim();
 
   const colonia = String(
-    ad18.neighbourhood ||
+    dInegi.colonia ||
+      ad18.neighbourhood ||
       ad18.suburb ||
       ad18.quarter ||
       ad18.residential ||
-      arcAd.Neighborhood ||
-      arcAd.District ||
       ad15.neighbourhood ||
       ad15.suburb ||
       ad15.quarter ||
       ad15.residential ||
       ad18.hamlet ||
+      arcAd.Neighborhood ||
+      arcAd.District ||
       ""
-  ).replace(/\s+\d+$/, "").trim();
+  )
+    .replace(/\s+\d+$/, "")
+    .trim();
 
   const city = cleanCityName(
     String(
@@ -480,7 +631,7 @@ async function reverseGeocodeMexico(origFetch: typeof fetch, lat: string, lon: s
     )
   );
   const state = String(ad18.state || arcAd.Region || "").trim();
-  const cp = String(ad18.postcode || arcAd.Postal || "").trim();
+  const cp = String(dInegi.cp || ad18.postcode || arcAd.Postal || "").trim();
 
   if (street || colonia) {
     const main = street || formatColoniaTag(colonia);
