@@ -36,6 +36,75 @@ function hashAdminDirectCode(phone: string, code: string): string {
     .update(`chofi-adm:${phone}:${code}`)
     .digest("hex");
 }
+export async function resolveUserProfilePhoto(
+  userId: string | null | undefined,
+  preferredRole?: string
+): Promise<string | null> {
+  if (!userId) return null;
+  const fetchPassengerPhoto = async (): Promise<string | null> => {
+    try {
+      const r = await pool.query(
+        `SELECT b.content_type, b.payload
+           FROM passenger_biometrics pb
+           JOIN private_document_blobs b ON b.storage_key = pb.storage_key
+          WHERE pb.user_id = $1
+          LIMIT 1`,
+        [userId]
+      );
+      const row = r.rows[0];
+      if (!row?.payload) return null;
+      return `data:${row.content_type || "image/jpeg"};base64,${Buffer.from(row.payload).toString("base64")}`;
+    } catch {
+      return null;
+    }
+  };
+  const fetchDriverPhoto = async (): Promise<string | null> => {
+    try {
+      const r = await pool.query(
+        `SELECT b.content_type, b.payload
+           FROM driver_applications da
+           JOIN driver_documents dd ON dd.application_id = da.id AND dd.document_type = 'selfie_face'
+           JOIN private_document_blobs b ON b.storage_key = dd.storage_key
+          WHERE da.user_id = $1
+          ORDER BY dd.uploaded_at DESC
+          LIMIT 1`,
+        [userId]
+      );
+      const row = r.rows[0];
+      if (!row?.payload) return null;
+      return `data:${row.content_type || "image/jpeg"};base64,${Buffer.from(row.payload).toString("base64")}`;
+    } catch {
+      return null;
+    }
+  };
+  if (preferredRole === "driver") {
+    return (await fetchDriverPhoto()) || (await fetchPassengerPhoto());
+  }
+  return (await fetchPassengerPhoto()) || (await fetchDriverPhoto());
+}
+
+export async function resolveDriverVehiclePhoto(
+  userId: string | null | undefined
+): Promise<string | null> {
+  if (!userId) return null;
+  try {
+    const r = await pool.query(
+      `SELECT b.content_type, b.payload
+         FROM driver_applications da
+         JOIN driver_documents dd ON dd.application_id = da.id AND dd.document_type = 'car_front_plate'
+         JOIN private_document_blobs b ON b.storage_key = dd.storage_key
+        WHERE da.user_id = $1
+        ORDER BY dd.uploaded_at DESC
+        LIMIT 1`,
+      [userId]
+    );
+    const row = r.rows[0];
+    if (!row?.payload) return null;
+    return `data:${row.content_type || "image/jpeg"};base64,${Buffer.from(row.payload).toString("base64")}`;
+  } catch {
+    return null;
+  }
+}
 
 authOtp.get(
   "/me",
@@ -62,6 +131,7 @@ authOtp.get(
       .catch(() => false);
     const row = { ...result.rows[0], has_passenger: hasPassBio || result.rows[0].role === "passenger" };
     const effectiveRole = req.auth!.role || row.role;
+  const photoDataUrl = await resolveUserProfilePhoto(row.id, effectiveRole);
     res.setHeader("Cache-Control", "no-store");
     return res.json({
       user: {
@@ -69,6 +139,7 @@ authOtp.get(
         fullName: row.full_name || "Usuario Chofí",
         phone: row.phone_e164,
         role: effectiveRole,
+photoDataUrl,
         hasPassengerProfile: Boolean(row.has_passenger) || row.phone_e164 === RESERVED_ADMIN_E164,
         hasDriverProfile: Boolean(row.driver_application_id) || row.phone_e164 === RESERVED_ADMIN_E164,
         multiRoleAllowed:
