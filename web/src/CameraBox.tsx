@@ -1,29 +1,109 @@
 import { useEffect, useRef, useState } from "react";
 
 export function Avatar({
-  name,
-  size = 44
+name,
+photoUrl,
+size = 44,
+onClick,
+showCameraBadge = false,
+title
 }: {
-  name: string;
-  size?: number;
+name: string;
+photoUrl?: string | null;
+size?: number;
+onClick?: () => void;
+showCameraBadge?: boolean;
+title?: string;
 }) {
-  const initials =
-    (name || "R")
-      .trim()
-      .split(/\s+/)
-      .slice(0, 2)
-      .map((w) => w[0]?.toUpperCase() || "")
-      .join("") || "R";
+const [imgBroken, setImgBroken] = useState(false);
 
-  return (
-    <div
-      className="avatarCircle"
-      style={{ width: size, height: size, fontSize: Math.round(size * 0.36) }}
-      aria-hidden="true"
-    >
-      {initials}
-    </div>
-  );
+useEffect(() => {
+setImgBroken(false);
+}, [photoUrl]);
+
+const initials =
+(name || "R")
+.trim()
+.split(/\s+/)
+.slice(0, 2)
+.map((w) => w[0]?.toUpperCase() || "")
+.join("") || "R";
+
+const hasValidPhoto = Boolean(photoUrl && !imgBroken);
+
+return (
+<div
+role={onClick ? "button" : undefined}
+tabIndex={onClick ? 0 : undefined}
+title={title}
+onClick={onClick}
+onKeyDown={
+onClick
+? (e) => {
+if (e.key === "Enter" || e.key === " ") {
+e.preventDefault();
+onClick();
+}
+}
+: undefined
+}
+style={{
+position: "relative",
+width: size,
+height: size,
+flexShrink: 0,
+cursor: onClick ? "pointer" : undefined,
+display: "inline-flex"
+}}
+>
+{hasValidPhoto ? (
+<img
+src={photoUrl!}
+alt={name || "Perfil"}
+className="avatarCircle"
+onError={() => setImgBroken(true)}
+style={{
+width: size,
+height: size,
+borderRadius: "50%",
+objectFit: "cover",
+display: "block"
+}}
+/>
+) : (
+<div
+className="avatarCircle"
+style={{ width: size, height: size, fontSize: Math.round(size * 0.36) }}
+aria-hidden="true"
+>
+{initials}
+</div>
+)}
+{showCameraBadge && (
+<span
+aria-hidden="true"
+style={{
+position: "absolute",
+right: -2,
+bottom: -2,
+width: Math.max(16, Math.round(size * 0.4)),
+height: Math.max(16, Math.round(size * 0.4)),
+borderRadius: "50%",
+background: "#059669",
+color: "#ffffff",
+border: "1.5px solid #ffffff",
+display: "flex",
+alignItems: "center",
+justifyContent: "center",
+fontSize: Math.max(9, Math.round(size * 0.23)),
+boxShadow: "0 2px 6px rgba(15, 23, 42, 0.28)"
+}}
+>
+📷
+</span>
+)}
+</div>
+);
 }
 
 export function PhotoLightbox({
