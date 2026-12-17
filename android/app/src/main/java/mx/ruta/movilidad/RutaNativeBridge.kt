@@ -25,10 +25,12 @@ class RutaNativeBridge(
     private val context: Context,
     private val defaultApiBase: String,
     private val isTrustedCaller: () -> Boolean = { true },
-    private val onSetPrivacyScreen: (Boolean) -> Unit = {}
+    private val onSetPrivacyScreen: (Boolean) -> Unit = {},
+private val onEnsureBackground: () -> Unit = {}
 ) {
     private val prefs = context.getSharedPreferences("ruta_config", Context.MODE_PRIVATE)
     private val pushPrefs = context.getSharedPreferences("ruta_push", Context.MODE_PRIVATE)
+private val profilePrefs = context.getSharedPreferences("ruta_profile", Context.MODE_PRIVATE)
 
     private fun isValidHttpsEndpoint(candidate: String): Boolean {
         return try {
@@ -65,14 +67,48 @@ class RutaNativeBridge(
         return true
     }
 
-    @JavascriptInterface
-    fun clearSensitiveSession(): Boolean {
-        if (!isTrustedCaller()) return false
-        stopTracking()
-        onSetPrivacyScreen(false)
-        pushPrefs.edit().clear().apply()
-        return true
-    }
+  @JavascriptInterface
+fun savePersistentProfile(valStr: String): Boolean {
+if (!isTrustedCaller()) return false
+val clean = valStr.trim()
+if (clean.isEmpty()) {
+profilePrefs.edit().remove("open_session").apply()
+} else {
+profilePrefs.edit().putString("open_session", clean).apply()
+onEnsureBackground()
+}
+return true
+}
+
+@JavascriptInterface
+fun readPersistentProfile(): String {
+if (!isTrustedCaller()) return ""
+return profilePrefs.getString("open_session", "")?.trim().orEmpty()
+}
+
+@JavascriptInterface
+fun ensureBackgroundActive(): Boolean {
+if (!isTrustedCaller()) return false
+onEnsureBackground()
+return true
+}
+
+@JavascriptInterface
+fun clearSensitiveSession(): Boolean {
+if (!isTrustedCaller()) return false
+stopTracking()
+runCatching {
+context.startService(
+Intent(context, RutaKeepAliveService::class.java).apply {
+action = RutaKeepAliveService.ACTION_STOP
+}
+)
+}
+onSetPrivacyScreen(false)
+profilePrefs.edit().clear().apply()
+pushPrefs.edit().clear().apply()
+return true
+}
 
     @JavascriptInterface
     fun notify(title: String, body: String): Boolean {
