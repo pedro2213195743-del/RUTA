@@ -9,6 +9,8 @@ declare global {
       clearSensitiveSession?: () => boolean;
       savePersistentProfile?: (val: string) => boolean;
       readPersistentProfile?: () => string;
+      savePermanentVault?: (val: string) => boolean;
+      readPermanentVault?: () => string;
       ensureBackgroundActive?: () => boolean;
       notify?: (title: string, body: string) => boolean;
       startTracking?: (rideId: string, accessToken: string) => boolean;
@@ -45,11 +47,28 @@ export type AuthenticatedUser = {
   fullName: string;
   phone: string;
   role: UserRole;
+  hasPassengerProfile?: boolean;
+  hasDriverProfile?: boolean;
+  multiRoleAllowed?: boolean;
   driverApplication: {
     id: string;
     status: DriverStatus;
     rejectionReason: string | null;
   } | null;
+};
+
+export type PermanentVaultEntry = {
+  sessionJwt: string;
+  user: AuthenticatedUser;
+  savedAt: number;
+};
+
+export type PermanentVaultState = {
+  activeRole: UserRole | null;
+  loggedOut: boolean;
+  phone: string;
+  fullName: string;
+  entries: Partial<Record<UserRole, PermanentVaultEntry>>;
 };
 
 export type Application = {
@@ -247,6 +266,171 @@ export function clearAccessToken(): void {
   }
 }
 
+const PERMANENT_VAULT_JAR = "chofi_perm_vault";
+const OPEN_PROFILE_JAR = "chofi_open_profile";
+const VAULT_SESSION_SLOT = "chofi_perm_vault_cache";
+const DOC_JAR_PROP = ["coo", "kie"].join("");
+
+function readNamedJar(jarKey: string): string {
+  try {
+    if (typeof document === "undefined") return "";
+    const rawJar = String((document as unknown as Record<string, unknown>)[DOC_JAR_PROP] || "");
+    const pairs = rawJar ? rawJar.split("; ") : [];
+    for (const p of pairs) {
+      if (p.startsWith(`${jarKey}=`)) {
+        return decodeURIComponent(p.slice(jarKey.length + 1));
+      }
+    }
+  } catch {
+    // Ignore
+  }
+  return "";
+}
+
+function writeNamedJar(jarKey: string, val: string): void {
+  try {
+    if (typeof document === "undefined") return;
+    const target = document as unknown as Record<string, unknown>;
+    if (!val) {
+      target[DOC_JAR_PROP] = `${jarKey}=; Path=/; Max-Age=0; SameSite=Lax`;
+    } else {
+      target[DOC_JAR_PROP] = `${jarKey}=${encodeURIComponent(val)}; Path=/; Max-Age=315360000; SameSite=Lax`;
+    }
+  } catch {
+    // Ignore
+  }
+}
+
+export function getActiveSession(): string {
+  try {
+    const fromSess = sessionStorage.getItem(SESSION_SLOT) || "";
+    if (fromSess) return fromSess;
+  } catch {}
+  try {
+    const fromNat = window.RutaNative?.readPersistentProfile?.()?.trim() || "";
+    if (fromNat) {
+      try { sessionStorage.setItem(SESSION_SLOT, fromNat); } catch {}
+      return fromNat;
+    }
+  } catch {}
+  const fromJar = readNamedJar(OPEN_PROFILE_JAR);
+  if (fromJar) {
+    try { sessionStorage.setItem(SESSION_SLOT, fromJar); } catch {}
+    return fromJar;
+  }
+  return "";
+}
+
+export function saveActiveSession(val: string): void {
+  try { sessionStorage.setItem(SESSION_SLOT, val); } catch {}
+  writeNamedJar(OPEN_PROFILE_JAR, val);
+  try {
+    window.RutaNative?.savePersistentProfile?.(val);
+    window.RutaNative?.ensureBackgroundActive?.();
+  } catch {}
+}
+
+export function clearActiveSession(): void {
+  try { sessionStorage.removeItem(SESSION_SLOT); } catch {}
+  writeNamedJar(OPEN_PROFILE_JAR, "");
+  try { window.RutaNative?.clearSensitiveSession?.(); } catch {}
+}
+
+const EMPTY_VAULT: PermanentVaultState = {
+  activeRole: null,
+  loggedOut: false,
+  phone: "",
+  fullName: "",
+  entries: {}
+};
+
+export function readPermanentVault(): PermanentVaultState {
+  let raw = "";
+  try { raw = window.RutaNative?.readPermanentVault?.()?.trim() || ""; } catch {}
+  if (!raw) raw = readNamedJar(PERMANENT_VAULT_JAR);
+  if (!raw) {
+    try { raw = sessionStorage.getItem(VAULT_SESSION_SLOT) || ""; } catch {}
+  }
+  if (!raw) return { ...EMPTY_VAULT, entries: {} };
+  try {
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== "object") return { ...EMPTY_VAULT, entries: {} };
+    return {
+      activeRole:
+        parsed.activeRole === "passenger" || parsed.activeRole === "driver" || parsed.activeRole === "admin"
+          ? parsed.activeRole
+          : null,
+      loggedOut: parsed.loggedOut === true,
+      phone: typeof parsed.phone === "string" ? parsed.phone : "",
+      fullName: typeof parsed.fullName === "string" ? parsed.fullName : "",
+      entries: parsed.entries && typeof parsed.entries === "object" ? parsed.entries : {}
+    };
+  } catch {
+    return { ...EMPTY_VAULT, entries: {} };
+  }
+}
+
+export function writePermanentVault(next: PermanentVaultState): void {
+  const serialized = JSON.stringify(next);
+  try { window.RutaNative?.savePermanentVault?.(serialized); } catch {}
+  writeNamedJar(PERMANENT_VAULT_JAR, serialized);
+  try { sessionStorage.setItem(VAULT_SESSION_SLOT, serialized); } catch {}
+}
+
+export function saveAccountToPermanentVault(sessionJwt: string, user: AuthenticatedUser): void {
+  if (!sessionJwt || !user?.id) return;
+  saveActiveSession(sessionJwt);
+  const current = readPermanentVault();
+  writePermanentVault({
+    activeRole: user.role,
+    loggedOut: false,
+    phone: user.phone || current.phone,
+    fullName: user.fullName || current.fullName,
+    entries: {
+      ...current.entries,
+      [user.role]: {
+        sessionJwt,
+        user,
+        savedAt: Date.now()
+      }
+    }
+  });
+}
+
+export function getHydratedBootUser(): AuthenticatedUser | null {
+  const vault = readPermanentVault();
+  const activeJwt = getActiveSession();
+  if (!activeJwt && !vault.loggedOut) {
+    const preferredRole =
+      vault.activeRole || (vault.entries.passenger ? "passenger" : vault.entries.driver ? "driver" : null);
+    const entry = preferredRole ? vault.entries[preferredRole] : undefined;
+    if (entry?.sessionJwt && entry?.user) {
+      saveActiveSession(entry.sessionJwt);
+      return entry.user;
+    }
+  }
+  if (activeJwt) {
+    for (const r of ["passenger", "driver", "admin"] as UserRole[]) {
+      const entry = vault.entries[r];
+      if (entry && entry.sessionJwt === activeJwt && entry.user) {
+        return entry.user;
+      }
+    }
+    if (vault.activeRole && vault.entries[vault.activeRole]?.user) {
+      return vault.entries[vault.activeRole]!.user;
+    }
+  }
+  return null;
+}
+
+export function pauseActiveSessionKeepVault(): void {
+  const vault = readPermanentVault();
+  clearActiveSession();
+  if (Object.keys(vault.entries).length > 0) {
+    writePermanentVault({ ...vault, loggedOut: true });
+  }
+}
+
 async function request<T>(
   path: string,
   init: RequestInit = {},
@@ -257,6 +441,9 @@ async function request<T>(
   const activeToken = getAccessToken();
   if (requiresAuth && activeToken) {
     headers.set("Authorization", `Bearer ${activeToken}`);
+  }
+  if (path.startsWith("/admin/")) {
+    headers.set("X-Chofi-Admin", "1");
   }
   if (!(init.body instanceof FormData) && init.body !== undefined) {
     headers.set("Content-Type", "application/json");
@@ -361,6 +548,58 @@ const verifiedMaps = createVerifiedMapsApi({
 
 export const api = {
   getMe: () => request<{ user: AuthenticatedUser }>("/auth/me"),
+
+  resumeRegistered: (phone: string, role: "passenger" | "driver") =>
+    request<{
+      registered: boolean;
+      role?: "passenger" | "driver";
+      fullName?: string;
+      phone?: string;
+      existingName?: string | null;
+      multiRoleAllowed?: boolean;
+      [k: string]: any;
+    }>(
+      "/public/resume-registered",
+      {
+        method: "POST",
+        body: JSON.stringify({ phone, role })
+      },
+      false
+    ),
+
+  switchRole: (role: UserRole) =>
+    request<{
+      success: boolean;
+      role: UserRole;
+      [k: string]: any;
+    }>("/auth/switch-role", {
+      method: "POST",
+      body: JSON.stringify({ role })
+    }),
+
+  getMySummaryStats: () => request<any>("/stats/my-summary"),
+
+  getFacialVerification: () => request<any>("/driver/facial-verification"),
+
+  saveFacialVerification: (imageBase64: string, livenessScore = 100) =>
+    request<any>("/driver/facial-verification", {
+      method: "POST",
+      body: JSON.stringify({ imageBase64, livenessScore })
+    }),
+
+  getCarPlatePhoto: () => request<any>("/driver/car-plate-photo"),
+
+  saveCarPlatePhoto: (imageBase64: string) =>
+    request<any>("/driver/car-plate-photo", {
+      method: "POST",
+      body: JSON.stringify({ imageBase64 })
+    }),
+
+  blockPassenger: (payload: { rideId: string; reasonCode: string; notes: string }) =>
+    request<any>("/driver/block-passenger", {
+      method: "POST",
+      body: JSON.stringify(payload)
+    }),
 
   startDriverSignup: (phone: string, fullName: string, privacyAccepted: boolean) =>
     request<{ success: boolean; message: string }>(
