@@ -51,8 +51,7 @@ try {
 
     const identity = await pool.query(
       `SELECT i.phone_e164, i.role, i.is_active,
-              EXISTS(SELECT 1 FROM passenger_biometrics pb WHERE pb.user_id = i.user_id) AS has_passenger_profile,
-              EXISTS(SELECT 1 FROM driver_applications da WHERE da.user_id = i.user_id) AS has_driver_profile
+              EXISTS(SELECT 1 FROM driver_applications da WHERE da.user_id = i.user_id AND da.status <> 'rejected') AS has_driver_profile
          FROM auth_phone_identities i
         WHERE i.user_id = $1
         LIMIT 1`,
@@ -74,10 +73,17 @@ try {
       req.auth = { userId, role: "admin" };
       return next();
     }
+    let hasPassengerProfile = row.role === "passenger";
+  if (!hasPassengerProfile && claimedRole === "passenger" && !isReservedMulti) {
+      hasPassengerProfile = await pool
+        .query("SELECT 1 FROM passenger_biometrics WHERE user_id = $1 LIMIT 1", [userId])
+        .then((r) => Boolean(r.rowCount))
+        .catch(() => false);
+  }
     const roleAllowed =
       row.role === claimedRole ||
       (isReservedMulti && ["passenger", "driver", "admin"].includes(claimedRole)) ||
-      (claimedRole === "passenger" && Boolean(row.has_passenger_profile)) ||
+      (claimedRole === "passenger" && hasPassengerProfile) ||
       (claimedRole === "driver" && Boolean(row.has_driver_profile));
     if (!roleAllowed) {
       return res.status(401).json({ error: "La sesión ya no está activa. Inicia sesión nuevamente." });
