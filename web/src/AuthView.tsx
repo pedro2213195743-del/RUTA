@@ -95,11 +95,7 @@ export function AuthView({
       setErrMsg("Ingresa un número celular mexicano válido de 10 dígitos.");
       return;
     }
-    if (phone === RESERVED_ADMIN_PHONE) {
-      setErrMsg("Este número está reservado exclusivamente para el Administrador.");
-      return;
-    }
-
+    
     setSendingOtp(true);
     try {
       const resp = await fetch(`${getActiveApiBase()}/public/otp/start`, {
@@ -156,11 +152,13 @@ export function AuthView({
       if (data?.existingName && !fullName.trim()) {
         setFullName(String(data.existingName));
       }
-      if (data?.existingRole === "driver") {
-        setPublicTab("signup_driver");
-        setExistingDriverHasDocs(Boolean(data?.hasDriverDocs));
-      } else if (data?.existingRole === "passenger") {
-        setPublicTab("signup_passenger");
+      setExistingDriverHasDocs(Boolean(data?.hasDriverDocs));
+      if (!data?.multiRoleAllowed && phone !== RESERVED_ADMIN_PHONE) {
+        if (data?.existingRole === "driver") {
+          setPublicTab("signup_driver");
+          } else if (data?.existingRole === "passenger") {
+          setPublicTab("signup_passenger");
+        }
       }
       setOtpNotice("Número telefónico verificado correctamente con OTP.");
     } catch (err: any) {
@@ -182,11 +180,7 @@ export function AuthView({
       setErrMsg("Ingresa un número telefónico válido de 10 dígitos.");
       return;
     }
-    if (phone === RESERVED_ADMIN_PHONE) {
-      setErrMsg("Este número está reservado exclusivamente para el Administrador.");
-      return;
-    }
-    if (!isPhoneOtpVerified) {
+   if (!isPhoneOtpVerified) {
       setErrMsg("Primero verifica tu número telefónico con el código OTP.");
       return;
     }
