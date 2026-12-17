@@ -18,6 +18,7 @@ export function UserStatsBanner({
   role: "passenger" | "driver";
   refreshTrigger?: number;
 }) {
+  const [expanded, setExpanded] = useState(false);
   const [trips, setTrips] = useState<PeriodMetrics>({
     day: 0,
     week: 0,
@@ -71,21 +72,48 @@ export function UserStatsBanner({
     <div
       style={{
         background: "#f8fafc",
-        border: "1.5px solid #cbd5e1",
-        borderRadius: 14,
-        padding: "10px 11px",
+        border: "1px solid #cbd5e1",
+        borderRadius: 11,
+        padding: expanded ? "8px 10px" : "6px 10px",
         display: "grid",
-        gap: 8
+        gap: 7
       }}
     >
-      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-        <span className="fieldLabel" style={{ marginBottom: 0, color: "#0f172a" }}>
+      <button
+        type="button"
+        onClick={() => setExpanded((prev) => !prev)}
+        style={{
+          width: "100%",
+          border: "none",
+          background: "transparent",
+          padding: 0,
+          display: "flex",
+          justifyContent: "space-between",
+          alignItems: "center",
+          gap: 8,
+          cursor: "pointer",
+          textAlign: "left"
+        }}
+      >
+        <span style={{ fontSize: 11.5, fontWeight: 800, color: "#0f172a" }}>
           {role === "driver"
-            ? "📊 Mis Viajes e Ingresos Acumulados"
-            : "📊 Mis Viajes Realizados"}
+            ? `📊 Viajes e ingresos · Hoy: ${trips.day} (${Number(earnings.day || 0).toFixed(0)}) · Total: ${Number(earnings.total || 0).toFixed(0)}`
+            : `📊 Mis viajes · Hoy: ${trips.day} · Total: ${trips.total}`}
         </span>
-      </div>
+        <span
+          style={{
+            fontSize: 11,
+            fontWeight: 800,
+            color: "#047857",
+            whiteSpace: "nowrap",
+            flexShrink: 0
+          }}
+        >
+          {expanded ? "Minimizar ▴" : "Ver ▾"}
+        </span>
+      </button>
 
+      {expanded && (
       <div
         style={{
           display: "grid",
@@ -144,6 +172,7 @@ export function UserStatsBanner({
           </div>
         ))}
       </div>
+      )}
     </div>
   );
 }
