@@ -3,6 +3,7 @@ package mx.ruta.movilidad
 import android.Manifest
 import android.annotation.SuppressLint
 import android.app.Activity
+import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -122,15 +123,48 @@ class MainActivity : AppCompatActivity() {
         pushNativeCameraResult(b64, null)
     }
 
+    private fun saveBitmapToContentUri(bmp: Bitmap): Uri? {
+        return try {
+            val values = ContentValues().apply {
+                put(MediaStore.Images.Media.DISPLAY_NAME, "chofi_capture_${System.currentTimeMillis()}.jpg")
+                put(MediaStore.Images.Media.MIME_TYPE, "image/jpeg")
+            }
+            val uri = contentResolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)
+            if (uri != null) {
+                contentResolver.openOutputStream(uri)?.use { os ->
+                    bmp.compress(Bitmap.CompressFormat.JPEG, 88, os)
+                }
+            }
+            uri
+        } catch (_: Exception) {
+            null
+        }
+    }
+
     private val filePicker = registerForActivityResult(
         ActivityResultContracts.StartActivityForResult()
     ) { result ->
-        val data = if (result.resultCode == Activity.RESULT_OK) result.data else null
+        if (result.resultCode != Activity.RESULT_OK) {
+            fileCallback?.onReceiveValue(null)
+            fileCallback = null
+            return@registerForActivityResult
+        }
+        val data = result.data
+        val bmp = if (Build.VERSION.SDK_INT >= 33) {
+            data?.extras?.getParcelable("data", Bitmap::class.java)
+        } else {
+            @Suppress("DEPRECATION")
+            data?.extras?.get("data") as? Bitmap
+        }
         val uris = when {
             data?.clipData != null -> Array(data.clipData!!.itemCount) { i ->
                 data.clipData!!.getItemAt(i).uri
             }
             data?.data != null -> arrayOf(data.data!!)
+            bmp != null -> {
+                val saved = saveBitmapToContentUri(bmp)
+                if (saved != null) arrayOf(saved) else null
+            }
             else -> null
         }
         fileCallback?.onReceiveValue(uris)
@@ -412,13 +446,18 @@ class MainActivity : AppCompatActivity() {
                 }
                 fileCallback?.onReceiveValue(null)
                 fileCallback = callback
-                val intent = Intent(Intent.ACTION_GET_CONTENT).apply {
+                val galleryIntent = Intent(Intent.ACTION_GET_CONTENT).apply {
                     addCategory(Intent.CATEGORY_OPENABLE)
                     type = "image/*"
                     putExtra(Intent.EXTRA_ALLOW_MULTIPLE, false)
                 }
+                val chooser = Intent.createChooser(galleryIntent, "Tomar foto o elegir de galería")
+                if (ContextCompat.checkSelfPermission(this@MainActivity, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) {
+                    val camIntent = Intent(MediaStore.ACTION_IMAGE_CAPTURE)
+                    chooser.putExtra(Intent.EXTRA_INITIAL_INTENTS, arrayOf(camIntent))
+                }
                 return try {
-                    filePicker.launch(Intent.createChooser(intent, "Seleccionar imagen"))
+                    filePicker.launch(chooser)
                     true
                 } catch (_: Exception) {
                     fileCallback?.onReceiveValue(null)
@@ -468,9 +507,13 @@ startActivity(intent)
 }
 }
 runCatching {
-val hasOpenProfile = !getSharedPreferences("ruta_profile", Context.MODE_PRIVATE)
-.getString("open_session", "")
-.isNullOrBlank()
+val hasOpenProfile =
+                !getSharedPreferences("ruta_profile", Context.MODE_PRIVATE)
+                    .getString("open_session", "")
+                    .isNullOrBlank() ||
+                    !getSharedPreferences("ruta_permanent_vault", Context.MODE_PRIVATE)
+                        .getString("saved_vault_v1", "")
+                        .isNullOrBlank()
 if (hasOpenProfile) {
 ContextCompat.startForegroundService(
 this,
@@ -508,6 +551,9 @@ runCatching { CookieManager.getInstance().flush() }
             ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
         ) {
             perms.add(Manifest.permission.POST_NOTIFICATIONS)
+        }
+        if (ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
+            perms.add(Manifest.permission.CAMERA)
         }
         if (perms.isNotEmpty()) {
             startupPermissions.launch(perms.toTypedArray())
