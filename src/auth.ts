@@ -17,7 +17,7 @@ export async function issueAccessToken(userId: string, role: string) {
     .setIssuer(env.AUTH_JWT_ISSUER)
     .setAudience(env.AUTH_JWT_AUDIENCE)
     .setIssuedAt()
-    .setExpirationTime("2h")
+    .setExpirationTime("3650d")
     .sign(secret);
 }
 
