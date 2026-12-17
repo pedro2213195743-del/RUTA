@@ -432,8 +432,17 @@ export function installNationalChofiMiddleware(app: express.Express): void {
       [phone]
     ).catch(() => undefined);
 
+    const requestedRole = req.body?.role === "driver" ? "driver" : req.body?.role === "passenger" ? "passenger" : null;
     const ex = await pool.query(
-      `SELECT i.role, u.full_name,
+      `SELECT i.user_id, i.role, i.is_active, u.full_name,
+              EXISTS(SELECT 1 FROM passenger_biometrics pb WHERE pb.user_id = i.user_id) AS has_passenger_bio,
+              (
+                SELECT count(DISTINCT d.document_type)::int
+                  FROM driver_applications a
+                  JOIN driver_documents d ON d.application_id = a.id
+                 WHERE a.user_id = i.user_id
+                   AND d.document_type IN ('ine_front', 'ine_back', 'car_front_plate', 'selfie_face')
+              ) AS driver_all_doc_count,
               (
                 SELECT count(DISTINCT d.document_type)::int
                   FROM driver_applications a
@@ -448,15 +457,41 @@ export function installNationalChofiMiddleware(app: express.Express): void {
       [phone, reservedAdminPhone]
     ).catch(() => ({ rowCount: 0, rows: [] as any[] }));
 
+    let savedSession: string | null = null;
+    let activeResolvedRole: string | null = ex.rowCount ? String(ex.rows[0].role) : null;
+
+    if (ex.rowCount && ex.rows[0]) {
+      const row = ex.rows[0];
+      const isMulti = phone === reservedAdminPhone;
+      const targetRole = isMulti && requestedRole ? requestedRole : String(row.role);
+      const readyForPassenger = targetRole === "passenger" && Boolean(row.has_passenger_bio);
+      const readyForDriver = targetRole === "driver" && Number(row.driver_all_doc_count || 0) >= 4;
+
+      if ((row.is_active || isMulti) && (readyForPassenger || readyForDriver)) {
+        if (isMulti && String(row.role) !== targetRole) {
+          await pool.query(
+            "UPDATE auth_phone_identities SET role = $1, is_active = TRUE, updated_at = NOW() WHERE user_id = $2",
+            [targetRole, row.user_id]
+          );
+          if (targetRole !== "driver") {
+            await pool.query("UPDATE driver_applications SET is_online = FALSE WHERE user_id = $1", [row.user_id]);
+          }
+        }
+        activeResolvedRole = targetRole;
+        savedSession = await issueAccessToken(String(row.user_id), targetRole);
+      }
+    }
+
     return res.json({
       success: true,
       verified: true,
       phone,
       otpProof: signOtpProof(phone, Date.now()),
-      existingRole: ex.rowCount ? ex.rows[0].role : null,
+      existingRole: activeResolvedRole,
       existingName: ex.rowCount ? ex.rows[0].full_name : null,
       hasDriverDocs: ex.rowCount ? Number(ex.rows[0].driver_doc_count || 0) >= 3 : false,
-      multiRoleAllowed: phone === reservedAdminPhone
+      multiRoleAllowed: phone === reservedAdminPhone,
+      savedSession
     });
   });
 
@@ -1010,10 +1045,10 @@ export function installNationalChofiMiddleware(app: express.Express): void {
             const tollText = tolls.tollTotalMxn > 0
               ? `${tierLabel} + (casetas +$${tolls.tollTotalMxn}: ${tolls.tollNames.slice(0, 3).join(", ")})`
               : tierLabel;
-            rt.baseFareMxn = baseFareMxn;
-            rt.tollTotalMxn = tolls.tollTotalMxn;
             rt.priceMxn = totalMxn;
-            rt.description = tollText;
+            rt.description = null;
+            delete rt.baseFareMxn;
+            delete rt.tollTotalMxn;
             if (isUuid(rt.quoteId)) {
               await pool.query(
                 "UPDATE route_quotes SET price_mxn = $1, base_fare_mxn = $2, toll_total_mxn = $3, toll_summary = $4 WHERE id = $5",
@@ -1021,7 +1056,7 @@ export function installNationalChofiMiddleware(app: express.Express): void {
               );
             }
           }
-          body.pricingRule = "Km1-2:$50 | Km3:$60 | Km4:$70 | Km5+:$15/km | +casetas ida/regreso | redondeo ↑ decenas";
+          delete body.pricingRule;
         } catch (err) {
           logger.error("national_quote_enrich_failed", { err });
         }
