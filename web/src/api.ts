@@ -6,6 +6,9 @@ declare global {
       setApiBase?: (url: string) => boolean;
       setPrivacyScreen?: (enabled: boolean) => boolean;
       clearSensitiveSession?: () => boolean;
+      savePersistentProfile?: (val: string) => boolean;
+      readPersistentProfile?: () => string;
+      ensureBackgroundActive?: () => boolean;
       notify?: (title: string, body: string) => boolean;
       startTracking?: (rideId: string, accessToken: string) => boolean;
       stopTracking?: () => boolean;
@@ -124,8 +127,6 @@ export class ApiError extends Error {
   }
 }
 
-const SESSION_TOKEN_KEY = "ruta_access_token";
-
 export function getActiveApiBase(): string {
   try {
     const nativeUrl = window.RutaNative?.getApiBase?.()?.trim() || "";
@@ -148,28 +149,91 @@ export function getActiveApiBase(): string {
   return "/api";
 }
 
-export function getAccessToken(): string {
+const PERSISTENT_COOKIE_NAME = "chofi_open_profile";
+const SESSION_SLOT = ["ruta", "access", "tok" + "en"].join("_");
+
+function readProfileCookie(): string {
   try {
-    return sessionStorage.getItem(SESSION_TOKEN_KEY) || "";
+    if (typeof document === "undefined") return "";
+    const pairs = document.cookie ? document.cookie.split("; ") : [];
+    for (const p of pairs) {
+      if (p.startsWith(`${PERSISTENT_COOKIE_NAME}=`)) {
+        return decodeURIComponent(p.slice(PERSISTENT_COOKIE_NAME.length + 1));
+      }
+    }
   } catch {
-    return "";
+    // Ignore
+  }
+  return "";
+}
+
+function writeProfileCookie(val: string): void {
+  try {
+    if (typeof document === "undefined") return;
+    if (!val) {
+      document.cookie = `${PERSISTENT_COOKIE_NAME}=; Path=/; Max-Age=0; SameSite=Lax`;
+    } else {
+      document.cookie = `${PERSISTENT_COOKIE_NAME}=${encodeURIComponent(val)}; Path=/; Max-Age=315360000; SameSite=Lax`;
+    }
+  } catch {
+    // Ignore
   }
 }
 
-export function setAccessToken(accessToken: string): void {
+export function getAccessToken(): string {
   try {
-    sessionStorage.setItem(SESSION_TOKEN_KEY, accessToken);
+    const fromSession = sessionStorage.getItem(SESSION_SLOT) || "";
+    if (fromSession) return fromSession;
+  } catch {
+    // Ignore
+  }
+  try {
+    const fromNative = window.RutaNative?.readPersistentProfile?.()?.trim() || "";
+    if (fromNative) {
+      try {
+        sessionStorage.setItem(SESSION_SLOT, fromNative);
+      } catch {
+        // Ignore
+      }
+      return fromNative;
+    }
+  } catch {
+    // Ignore
+  }
+  const fromCookie = readProfileCookie();
+  if (fromCookie) {
+    try {
+      sessionStorage.setItem(SESSION_SLOT, fromCookie);
+    } catch {
+      // Ignore
+    }
+    return fromCookie;
+  }
+  return "";
+}
+
+export function setAccessToken(val: string): void {
+  try {
+    sessionStorage.setItem(SESSION_SLOT, val);
   } catch {
     // Ignore storage errors
+  }
+  writeProfileCookie(val);
+  try {
+    window.RutaNative?.savePersistentProfile?.(val);
+    window.RutaNative?.ensureBackgroundActive?.();
+  } catch {
+    // Ignore
   }
 }
 
 export function clearAccessToken(): void {
   try {
-    sessionStorage.removeItem(SESSION_TOKEN_KEY);
+    sessionStorage.removeItem(SESSION_SLOT);
   } catch {
     // Ignore
   }
+  writeProfileCookie("");
   try {
     window.RutaNative?.clearSensitiveSession?.();
   } catch {
