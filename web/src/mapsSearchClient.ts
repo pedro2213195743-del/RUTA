@@ -550,16 +550,31 @@ export async function clientFallbackPlacesSearch(
     }
   }
 
+  const STOP_FB = new Set(["de", "del", "la", "las", "el", "los", "y", "en", "a", "col", "colonia"]);
+  const fbWords = normCore.split(/[^a-z0-9]+/).filter((t) => t.length >= 2 && !STOP_FB.has(t));
+  const activeFb = fbWords.length > 0 ? fbWords : [normCore];
+
   const scored = raw.map((r) => {
     const dKm = distKmBetween(lat, lng, r.cy, r.cx);
-    let score = dKm <= 16 ? 115 - dKm * 3.8 : 45 - Math.min(75, dKm * 0.8);
-    const nCol = normMx(r.col);
-    const nName = normMx(r.name);
-    if (nCol && nCol.includes(normCore)) score += explicitCol ? 70 : 45;
-    if (nName.includes(normCore)) score += r.isSettle ? 55 : 30;
-    return { r, score };
+    const hay = normMx(`${r.name} ${r.st} ${r.col} ${r.city}`);
+    let matchedWords = 0;
+    for (const tok of activeFb) {
+      if (hay.includes(tok)) matchedWords += 1;
+    }
+    const isLocal = dKm <= 30 ? 1 : 0;
+    const colPref = explicitCol && r.isSettle ? 1 : 0;
+    return { r, dKm, matchedWords, isLocal, colPref };
   });
-  scored.sort((a, b) => b.score - a.score);
+  scored.sort((a, b) => {
+    if ((a.matchedWords > 0) !== (b.matchedWords > 0)) return b.matchedWords - a.matchedWords;
+    if (a.isLocal !== b.isLocal) {
+      if (a.isLocal && a.matchedWords >= b.matchedWords) return -1;
+      if (b.isLocal && b.matchedWords >= a.matchedWords) return 1;
+    }
+    if (a.matchedWords !== b.matchedWords) return b.matchedWords - a.matchedWords;
+    if (a.colPref !== b.colPref) return b.colPref - a.colPref;
+    return a.dKm - b.dKm;
+  });
 
   const picked: RawItem[] = [];
   const seen = new Set<string>();
@@ -690,19 +705,42 @@ export function createVerifiedMapsApi(raw: RawApiHandlers): RawApiHandlers {
     }
 
     const normQ = normMx(q);
+    const STOP_WORDS = new Set(["de", "del", "la", "las", "el", "los", "y", "en", "a", "col", "colonia"]);
+    const qWords = normQ
+      .split(/[^a-z0-9]+/)
+      .filter((t) => t.length >= 2 && !STOP_WORDS.has(t));
+    const activeWords = qWords.length > 0 ? qWords : [normQ];
+
     const scored = combined.map((s, idx) => {
       const loc = s.location;
-      const dKm = loc ? distKmBetween(biasLat, biasLng, loc.latitude, loc.longitude) : 25;
-      let score = dKm <= 16 ? 120 - dKm * 3.8 : 48 - Math.min(80, dKm * 0.6);
-      if (s.placeId.startsWith("gmaps_")) score += 18;
-      const nMain = normMx(s.mainText);
-      if (nMain === normQ) score += 52;
-      else if (nMain.includes(normQ)) score += 34;
-      else if (normMx(s.fullText).includes(normQ)) score += 16;
-      score -= idx * 0.5;
-      return { s, score };
+      const dKm = loc ? distKmBetween(biasLat, biasLng, loc.latitude, loc.longitude) : 999;
+      if (loc) {
+        s.distanceMeters = Math.round(dKm * 1000);
+      }
+      const hay = normMx(`${s.mainText} ${s.secondaryText} ${s.fullText}`);
+      let matchedWords = 0;
+      for (const tok of activeWords) {
+        if (hay.includes(tok)) matchedWords += 1;
+      }
+      const isLocalMetro = dKm <= 30 ? 1 : 0;
+      return { s, dKm, matchedWords, isLocalMetro, idx };
     });
-    scored.sort((a, b) => b.score - a.score);
+
+    scored.sort((a, b) => {
+      const aHas = a.matchedWords > 0 ? 1 : 0;
+      const bHas = b.matchedWords > 0 ? 1 : 0;
+      if (aHas !== bHas) return bHas - aHas;
+
+      if (a.isLocalMetro !== b.isLocalMetro) {
+        if (a.isLocalMetro && a.matchedWords >= b.matchedWords) return -1;
+        if (b.isLocalMetro && b.matchedWords >= a.matchedWords) return 1;
+      }
+
+      if (a.matchedWords !== b.matchedWords) return b.matchedWords - a.matchedWords;
+
+      if (Math.abs(a.dKm - b.dKm) > 0.05) return a.dKm - b.dKm;
+      return a.idx - b.idx;
+    });
 
     const deduped: PlaceAutocompleteSuggestion[] = [];
     const seen = new Set<string>();
