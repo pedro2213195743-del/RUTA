@@ -1,3 +1,4 @@
+import { Avatar } from "./CameraBox";
 import { useEffect, useRef, useState } from "react";
 import {
   api,
@@ -606,9 +607,21 @@ export function AuthView({
             gap: 8
           }}
         >
-          <div style={{ fontSize: 12.5, fontWeight: 900, color: "#065f46" }}>
+          <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
+            <Avatar
+          name={vaultSnapshot.fullName || "Usuario"}
+photoUrl={
+  vaultSnapshot.photoDataUrl ||
+  vaultSnapshot.entries.passenger?.user?.photoDataUrl ||
+  vaultSnapshot.entries.driver?.user?.photoDataUrl ||
+  null
+}
+size={42}
+/>
+            <div style={{ fontSize: 12.5, fontWeight: 900, color: "#065f46" }}>
             ✅ Registro guardado: {vaultSnapshot.fullName || "Tu cuenta"} ({vaultSnapshot.phone})
           </div>
+     </div>
           <div
             style={{
               display: "grid",
