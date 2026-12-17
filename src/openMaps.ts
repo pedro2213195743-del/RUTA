@@ -31,13 +31,26 @@ function sliceUtf8(str: string, maxBytes: number): string {
 }
 
 function encodeOsmPlaceId(name: string, address: string, lat: number, lng: number): string {
-  const payload: OsmPlaceRef = {
-    n: sliceUtf8(name || "Ubicación", 28),
-    a: sliceUtf8(address || name || "Ubicación", 60),
+  const n = sliceUtf8(name || "Ubicación", 52);
+  let maxAddrBytes = 112;
+  while (maxAddrBytes >= 40) {
+    const payload: OsmPlaceRef = {
+      n,
+      a: sliceUtf8(address || n, maxAddrBytes),
+      y: Number(lat.toFixed(6)),
+      x: Number(lng.toFixed(6))
+    };
+    const encoded = `osm_${Buffer.from(JSON.stringify(payload), "utf8").toString("base64url")}`;
+    if (encoded.length <= 236) return encoded;
+    maxAddrBytes -= 12;
+  }
+  const fallback: OsmPlaceRef = {
+    n: sliceUtf8(n, 28),
+    a: sliceUtf8(address || n, 56),
     y: Number(lat.toFixed(6)),
     x: Number(lng.toFixed(6))
   };
-  return `osm_${Buffer.from(JSON.stringify(payload), "utf8").toString("base64url")}`;
+  return `osm_${Buffer.from(JSON.stringify(fallback), "utf8").toString("base64url")}`;
 }
 
 function decodeOsmPlaceId(placeId: string): OsmPlaceRef | null {
@@ -58,32 +71,119 @@ function decodeOsmPlaceId(placeId: string): OsmPlaceRef | null {
   return null;
 }
 
+function normText(s: string): string {
+  return s
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .toLowerCase()
+    .trim();
+}
+
+function stripColoniaPrefix(q: string): string {
+  return q
+    .trim()
+    .replace(
+      /^(colonia|col\.?|fraccionamiento|fracc\.?|unidad\s+habitacional|u\.?\s*h\.?|barrio|junta\s+auxiliar|ampliaci[oó]n|ampl\.?|residencial)\s+/i,
+      ""
+    )
+    .trim();
+}
+
+function cleanCityName(city: string): string {
+  return city
+    .replace(/^Heroica Puebla [Dd]e Zaragoza$/i, "Puebla")
+    .replace(/^Puebla de Zaragoza$/i, "Puebla")
+    .replace(/^Municipio de\s+/i, "")
+    .trim();
+}
+
+function formatColoniaTag(col: string): string {
+  const c = col.trim();
+  if (!c) return "";
+  if (/^(col\.?|colonia|fracc\.?|fraccionamiento|unidad|u\.h\.|barrio|residencial|parque|lomas|geovillas|jardines|bosques)/i.test(c)) {
+    return c;
+  }
+  return `Col. ${c}`;
+}
+
+function haversineKm(lat1: number, lon1: number, lat2: number, lon2: number): number {
+  const toRad = (d: number) => (d * Math.PI) / 180;
+  const dLat = toRad(lat2 - lat1);
+  const dLon = toRad(lon2 - lon1);
+  const a =
+    Math.sin(dLat / 2) ** 2 +
+    Math.cos(toRad(lat1)) * Math.cos(toRad(lat2)) * Math.sin(dLon / 2) ** 2;
+  return 2 * 6371 * Math.asin(Math.sqrt(a));
+}
+
 type UnifiedHit = {
   name: string;
+  colonia: string;
   address: string;
   lat: number;
   lng: number;
   kind: string;
+  isSettlement: boolean;
 };
+
+function buildMexicanAddress(
+  main: string,
+  street: string,
+  colonia: string,
+  cityRaw: string,
+  stateRaw: string,
+  postalRaw: string
+): string {
+  const city = cleanCityName(cityRaw);
+  const state = stateRaw.trim();
+  const cp = postalRaw.trim();
+  const parts: string[] = [main];
+  const normMain = normText(main);
+
+  if (street && normText(street) !== normMain && !normMain.includes(normText(street))) {
+    parts.push(street.trim());
+  }
+  if (colonia) {
+    const normCol = normText(colonia);
+    if (!normMain.includes(normCol)) {
+      parts.push(formatColoniaTag(colonia));
+    }
+  }
+  if (city && !normMain.includes(normText(city))) {
+    parts.push(city);
+  }
+  if (state && normText(state) !== normText(city) && !normMain.includes(normText(state))) {
+    parts.push(state);
+  }
+  if (cp) {
+    parts.push(`C.P. ${cp}`);
+  }
+  return parts.filter(Boolean).join(", ");
+}
 
 async function searchArcGis(
   origFetch: typeof fetch,
   query: string,
-  center: { latitude: number; longitude: number }
+  center: { latitude: number; longitude: number },
+  extentDeg: number | null
 ): Promise<UnifiedHit[]> {
-  const qs = new URLSearchParams({
+  const params: Record<string, string> = {
     f: "json",
     SingleLine: query,
     countryCode: "MEX",
     langCode: "ES",
     location: `${center.longitude},${center.latitude}`,
-    maxLocations: "8",
-    outFields: "PlaceName,Place_addr,Match_addr,StAddr,Neighborhood,City,Region,Postal,Addr_type"
-  });
+    maxLocations: extentDeg ? "10" : "6",
+    outFields: "PlaceName,Place_addr,Match_addr,StAddr,Nbrhd,District,City,Subregion,Region,Postal,Addr_type"
+  };
+  if (extentDeg) {
+    params.searchExtent = `${(center.longitude - extentDeg).toFixed(3)},${(center.latitude - extentDeg).toFixed(3)},${(center.longitude + extentDeg).toFixed(3)},${(center.latitude + extentDeg).toFixed(3)}`;
+  }
+  const qs = new URLSearchParams(params);
   const r = await origFetch(`${ARCGIS_GEOCODE}/findAddressCandidates?${qs.toString()}`, {
     method: "GET",
     headers: HTTP_HEADERS,
-    signal: AbortSignal.timeout(4800)
+    signal: AbortSignal.timeout(4500)
   });
   if (!r.ok) return [];
   const data = (await r.json().catch(() => ({}))) as any;
@@ -94,17 +194,81 @@ async function searchArcGis(
     const lng = Number(c?.location?.x);
     if (!isValidMexicoCoordinate(lat, lng)) continue;
     const attrs = c?.attributes || {};
-    const full = String(attrs.Place_addr || c?.address || attrs.Match_addr || "").trim();
-    const main = String(
-      attrs.PlaceName || attrs.StAddr || full.split(",")[0] || "Ubicación"
-    ).trim();
-    if (!full && !main) continue;
+    const addrType = String(attrs.Addr_type || "geocode");
+    const isSettlement = /^(Neighborhood|Locality|District|City|Zone)$/i.test(addrType);
+    const colonia = String(attrs.Nbrhd || attrs.District || "").replace(/\s+\d+$/, "").trim();
+    const street = String(attrs.StAddr || "").trim();
+    const city = String(attrs.City || attrs.Subregion || "").trim();
+    const state = String(attrs.Region || "").trim();
+    const cp = String(attrs.Postal || "").trim();
+    const fallbackFirst = String(attrs.Place_addr || c?.address || attrs.Match_addr || "").split(",")[0]?.trim() || "";
+    const rawMain = String(attrs.PlaceName || (isSettlement && colonia ? formatColoniaTag(colonia) : "") || street || colonia || fallbackFirst || "Ubicación").trim();
+    const full = buildMexicanAddress(rawMain, street, colonia, city, state, cp);
     out.push({
-      name: main,
-      address: full || main,
+      name: rawMain,
+      colonia,
+      address: full || rawMain,
       lat,
       lng,
-      kind: String(attrs.Addr_type || "geocode").toLowerCase()
+      kind: addrType.toLowerCase(),
+      isSettlement
+    });
+  }
+  return out;
+}
+
+async function searchNominatim(
+  origFetch: typeof fetch,
+  coreQuery: string,
+  center: { latitude: number; longitude: number },
+  boundedLocal: boolean
+): Promise<UnifiedHit[]> {
+  const viewbox = `${(center.longitude - (boundedLocal ? 0.38 : 1.5)).toFixed(3)},${(center.latitude + (boundedLocal ? 0.38 : 1.2)).toFixed(3)},${(center.longitude + (boundedLocal ? 0.38 : 1.5)).toFixed(3)},${(center.latitude - (boundedLocal ? 0.38 : 1.2)).toFixed(3)}`;
+  const qs = new URLSearchParams({
+    format: "jsonv2",
+    countrycodes: "mx",
+    "accept-language": "es",
+    addressdetails: "1",
+    limit: boundedLocal ? "8" : "5",
+    viewbox,
+    bounded: boundedLocal ? "1" : "0",
+    q: coreQuery
+  });
+  const r = await origFetch(`${NOMINATIM_ORIGIN}/search?${qs.toString()}`, {
+    method: "GET",
+    headers: HTTP_HEADERS,
+    signal: AbortSignal.timeout(4500)
+  });
+  if (!r.ok) return [];
+  const arr = (await r.json().catch(() => [])) as any[];
+  if (!Array.isArray(arr)) return [];
+  const out: UnifiedHit[] = [];
+  for (const it of arr) {
+    const lat = Number(it?.lat);
+    const lng = Number(it?.lon);
+    if (!isValidMexicoCoordinate(lat, lng)) continue;
+    const ad = it?.address || {};
+    const colonia = String(
+      ad.neighbourhood || ad.suburb || ad.quarter || ad.residential || ad.locality || ad.hamlet || ad.village || ""
+    ).trim();
+    const street = [ad.road, ad.house_number].filter(Boolean).join(" ").trim();
+    const city = String(ad.city || ad.town || ad.municipality || ad.county || "").trim();
+    const state = String(ad.state || "").trim();
+    const cp = String(ad.postcode || "").trim();
+    const itType = String(it?.type || it?.category || "geocode").toLowerCase();
+    const isSettlement = /^(suburb|neighbourhood|quarter|residential|locality|hamlet|village|administrative)$/.test(itType);
+    const main = String(
+      it?.name || (isSettlement && colonia ? formatColoniaTag(colonia) : "") || street || colonia || String(it?.display_name || "Ubicación").split(",")[0]
+    ).trim();
+    const full = buildMexicanAddress(main, street, colonia, city, state, cp);
+    out.push({
+      name: main,
+      colonia,
+      address: full || String(it?.display_name || main),
+      lat,
+      lng,
+      kind: itType,
+      isSettlement
     });
   }
   return out;
@@ -112,11 +276,11 @@ async function searchArcGis(
 
 async function searchPhoton(
   origFetch: typeof fetch,
-  query: string,
+  coreQuery: string,
   center: { latitude: number; longitude: number }
 ): Promise<UnifiedHit[]> {
   const qs = new URLSearchParams({
-    q: query,
+    q: coreQuery,
     lat: String(center.latitude),
     lon: String(center.longitude),
     limit: "8"
@@ -124,7 +288,7 @@ async function searchPhoton(
   const r = await origFetch(`${PHOTON_API}?${qs.toString()}`, {
     method: "GET",
     headers: HTTP_HEADERS,
-    signal: AbortSignal.timeout(4500)
+    signal: AbortSignal.timeout(4200)
   });
   if (!r.ok) return [];
   const data = (await r.json().catch(() => ({}))) as any;
@@ -137,63 +301,23 @@ async function searchPhoton(
     if (!isValidMexicoCoordinate(lat, lng)) continue;
     const p = f?.properties || {};
     if (p.countrycode && String(p.countrycode).toUpperCase() !== "MX") continue;
-    const streetPart = [p.street, p.housenumber].filter(Boolean).join(" ").trim();
-    const main = String(p.name || streetPart || p.district || p.city || "Ubicación").trim();
-    const parts = [
-      p.name && streetPart && p.name !== streetPart ? streetPart : "",
-      p.district || p.locality || "",
-      p.city || p.county || "",
-      p.state || "",
-      p.postcode ? `C.P. ${p.postcode}` : ""
-    ].filter(Boolean);
-    const full = [main, ...parts].filter(Boolean).join(", ");
+    const street = [p.street, p.housenumber].filter(Boolean).join(" ").trim();
+    const colonia = String(p.district || p.locality || "").trim();
+    const city = String(p.city || p.county || "").trim();
+    const state = String(p.state || "").trim();
+    const cp = String(p.postcode || "").trim();
+    const osmVal = String(p.osm_value || p.type || "geocode").toLowerCase();
+    const isSettlement = /^(suburb|neighbourhood|quarter|residential|locality|district|hamlet)$/.test(osmVal);
+    const main = String(p.name || street || (colonia ? formatColoniaTag(colonia) : "") || city || "Ubicación").trim();
+    const full = buildMexicanAddress(main, street, colonia, city, state, cp);
     out.push({
       name: main,
+      colonia,
       address: full || main,
       lat,
       lng,
-      kind: String(p.osm_value || p.type || "geocode")
-    });
-  }
-  return out;
-}
-
-async function searchNominatim(
-  origFetch: typeof fetch,
-  query: string,
-  center: { latitude: number; longitude: number }
-): Promise<UnifiedHit[]> {
-  const viewbox = `${(center.longitude - 1.2).toFixed(2)},${(center.latitude + 1.0).toFixed(2)},${(center.longitude + 1.2).toFixed(2)},${(center.latitude - 1.0).toFixed(2)}`;
-  const qs = new URLSearchParams({
-    format: "jsonv2",
-    countrycodes: "mx",
-    "accept-language": "es",
-    limit: "6",
-    viewbox,
-    bounded: "0",
-    q: query
-  });
-  const r = await origFetch(`${NOMINATIM_ORIGIN}/search?${qs.toString()}`, {
-    method: "GET",
-    headers: HTTP_HEADERS,
-    signal: AbortSignal.timeout(4800)
-  });
-  if (!r.ok) return [];
-  const arr = (await r.json().catch(() => [])) as any[];
-  if (!Array.isArray(arr)) return [];
-  const out: UnifiedHit[] = [];
-  for (const it of arr) {
-    const lat = Number(it?.lat);
-    const lng = Number(it?.lon);
-    if (!isValidMexicoCoordinate(lat, lng)) continue;
-    const full = String(it.display_name || it.name || "Ubicación").trim();
-    const main = String(it.name || full.split(",")[0] || "Ubicación").trim();
-    out.push({
-      name: main,
-      address: full,
-      lat,
-      lng,
-      kind: String(it.type || it.category || "geocode")
+      kind: osmVal,
+      isSettlement
     });
   }
   return out;
@@ -206,6 +330,10 @@ async function searchMexicoPlaces(
 ): Promise<UnifiedHit[]> {
   const q = rawQuery.trim();
   if (q.length < 2) return [];
+  const coreQ = stripColoniaPrefix(q) || q;
+  const normCore = normText(coreQ);
+  const explicitColonia = normText(q) !== normCore;
+
   const center =
     typeof rawCenter?.latitude === "number" &&
     typeof rawCenter?.longitude === "number" &&
@@ -214,9 +342,12 @@ async function searchMexicoPlaces(
       : { latitude: 18.9692, longitude: -98.2481 };
 
   const settled = await Promise.allSettled([
-    searchArcGis(origFetch, q, center),
-    searchPhoton(origFetch, q, center),
-    searchNominatim(origFetch, q, center)
+    searchArcGis(origFetch, coreQ, center, 0.15),
+    coreQ !== q ? searchArcGis(origFetch, q, center, 0.15) : Promise.resolve([]),
+    searchNominatim(origFetch, coreQ, center, true),
+    searchPhoton(origFetch, coreQ, center),
+    searchArcGis(origFetch, q, center, 0.48),
+    searchArcGis(origFetch, q, center, null)
   ]);
 
   const combined: UnifiedHit[] = [];
@@ -226,16 +357,137 @@ async function searchMexicoPlaces(
     }
   }
 
+  const scored = combined.map((it) => {
+    const dKm = haversineKm(center.latitude, center.longitude, it.lat, it.lng);
+    const nName = normText(it.name);
+    const nCol = normText(it.colonia);
+    const nAddr = normText(it.address);
+    let score = 0;
+
+    if (dKm <= 16) score += 115 - dKm * 3.8;
+    else if (dKm <= 45) score += 48 - dKm * 0.9;
+    else score -= Math.min(90, dKm * 0.12);
+
+    const strippedName = stripColoniaPrefix(nName);
+    if (nCol && (nCol === normCore || nCol.includes(normCore))) {
+      score += explicitColonia ? 80 : 55;
+    }
+    if (strippedName === normCore) {
+      score += it.isSettlement ? 68 : 44;
+    } else if (strippedName.includes(normCore)) {
+      score += it.isSettlement ? 54 : 30;
+    } else if (nAddr.includes(normCore)) {
+      score += 20;
+    }
+    if (explicitColonia && it.isSettlement) {
+      score += 40;
+    }
+    return { it, score };
+  });
+
+  scored.sort((a, b) => b.score - a.score);
+
   const seen = new Set<string>();
   const deduped: UnifiedHit[] = [];
-  for (const item of combined) {
-    const key = `${item.name.toLowerCase()}|${item.lat.toFixed(3)}|${item.lng.toFixed(3)}`;
+  for (const { it } of scored) {
+    const key = `${normText(it.name)}|${normText(it.colonia)}|${it.lat.toFixed(3)}|${it.lng.toFixed(3)}`;
     if (seen.has(key)) continue;
     seen.add(key);
-    deduped.push(item);
+    deduped.push(it);
     if (deduped.length >= 10) break;
   }
   return deduped;
+}
+
+async function reverseGeocodeMexico(origFetch: typeof fetch, lat: string, lon: string): Promise<string> {
+  const qs18 = new URLSearchParams({
+    format: "jsonv2",
+    "accept-language": "es",
+    addressdetails: "1",
+    zoom: "18",
+    lat,
+    lon
+  });
+  const qs15 = new URLSearchParams({
+    format: "jsonv2",
+    "accept-language": "es",
+    addressdetails: "1",
+    zoom: "15",
+    lat,
+    lon
+  });
+  const arcQs = new URLSearchParams({
+    f: "json",
+    location: `${lon},${lat}`,
+    langCode: "ES"
+  });
+
+  const [n18Res, n15Res, arcRes] = await Promise.allSettled([
+    origFetch(`${NOMINATIM_ORIGIN}/reverse?${qs18.toString()}`, {
+      method: "GET",
+      headers: HTTP_HEADERS,
+      signal: AbortSignal.timeout(4000)
+    }).then((r) => (r.ok ? r.json() : null)),
+    origFetch(`${NOMINATIM_ORIGIN}/reverse?${qs15.toString()}`, {
+      method: "GET",
+      headers: HTTP_HEADERS,
+      signal: AbortSignal.timeout(4000)
+    }).then((r) => (r.ok ? r.json() : null)),
+    origFetch(`${ARCGIS_GEOCODE}/reverseGeocode?${arcQs.toString()}`, {
+      method: "GET",
+      headers: HTTP_HEADERS,
+      signal: AbortSignal.timeout(4000)
+    }).then((r) => (r.ok ? r.json() : null))
+  ]);
+
+  const d18 = n18Res.status === "fulfilled" ? (n18Res.value as any) : null;
+  const d15 = n15Res.status === "fulfilled" ? (n15Res.value as any) : null;
+  const dArc = arcRes.status === "fulfilled" ? (arcRes.value as any) : null;
+
+  const ad18 = d18?.address || {};
+  const ad15 = d15?.address || {};
+  const arcAd = dArc?.address || {};
+
+  const street =
+    [ad18.road, ad18.house_number].filter(Boolean).join(" ").trim() ||
+    String(arcAd.Address || arcAd.ShortLabel || "").trim() ||
+    String(d18?.name || "").trim();
+
+  const colonia = String(
+    ad18.neighbourhood ||
+      ad18.suburb ||
+      ad18.quarter ||
+      ad18.residential ||
+      arcAd.Neighborhood ||
+      arcAd.District ||
+      ad15.neighbourhood ||
+      ad15.suburb ||
+      ad15.quarter ||
+      ad15.residential ||
+      ad18.hamlet ||
+      ""
+  ).replace(/\s+\d+$/, "").trim();
+
+  const city = cleanCityName(
+    String(
+      ad18.city ||
+        ad18.town ||
+        ad18.municipality ||
+        arcAd.City ||
+        arcAd.Subregion ||
+        ad18.county ||
+        ""
+    )
+  );
+  const state = String(ad18.state || arcAd.Region || "").trim();
+  const cp = String(ad18.postcode || arcAd.Postal || "").trim();
+
+  if (street || colonia) {
+    const main = street || formatColoniaTag(colonia);
+    return buildMexicanAddress(main, "", colonia, city, state, cp);
+  }
+  const fallback = String(arcAd.Match_addr || d18?.display_name || "").trim();
+  return fallback;
 }
 
 function jsonResponse(body: unknown, status = 200): Response {
@@ -310,40 +562,9 @@ export function installOpenMapsFallback(): void {
     if (urlStr.startsWith(`${GM_ORIGIN}/maps/api/geocode/json`)) {
       const urlObj = new URL(urlStr);
       const [lat, lon] = (urlObj.searchParams.get("latlng") || "").split(",");
-      try {
-        const arcQs = new URLSearchParams({
-          f: "json",
-          location: `${lon || ""},${lat || ""}`,
-          langCode: "ES"
-        });
-        const rArc = await origFetch(`${ARCGIS_GEOCODE}/reverseGeocode?${arcQs.toString()}`, {
-          method: "GET",
-          headers: HTTP_HEADERS,
-          signal: AbortSignal.timeout(4000)
-        });
-        const dArc = (await rArc.json().catch(() => ({}))) as any;
-        const matchAddr = String(dArc?.address?.Match_addr || dArc?.address?.LongLabel || "").trim();
-        if (rArc.ok && matchAddr) {
-          return jsonResponse({ status: "OK", results: [{ formatted_address: matchAddr }] });
-        }
-      } catch {
-        // Fallback to Nominatim below
-      }
-      const qs = new URLSearchParams({
-        format: "jsonv2",
-        "accept-language": "es",
-        zoom: "18",
-        lat: lat || "",
-        lon: lon || ""
-      });
-      const r = await origFetch(`${NOMINATIM_ORIGIN}/reverse?${qs.toString()}`, {
-        method: "GET",
-        headers: HTTP_HEADERS,
-        signal: AbortSignal.timeout(4500)
-      });
-      const d = (await r.json().catch(() => ({}))) as any;
-      if (r.ok && typeof d?.display_name === "string" && d.display_name.trim()) {
-        return jsonResponse({ status: "OK", results: [{ formatted_address: d.display_name.trim() }] });
+      const formatted = await reverseGeocodeMexico(origFetch, lat || "", lon || "").catch(() => "");
+      if (formatted) {
+        return jsonResponse({ status: "OK", results: [{ formatted_address: formatted }] });
       }
       return jsonResponse({ status: "ZERO_RESULTS", results: [] });
     }
@@ -366,9 +587,7 @@ export function installOpenMapsFallback(): void {
               duration: `${Math.max(1, Math.round(Number(rt.duration || 0)))}s`,
               polyline: { encodedPolyline: rt.geometry },
               routeLabels: idx === 0 ? ["DEFAULT_ROUTE"] : ["DEFAULT_ROUTE_ALTERNATE"],
-              description:
-                rt.legs?.[0]?.summary ||
-                (idx === 0 ? "Ruta principal por carretera" : `Ruta alternativa ${idx + 1}`)
+              description: idx === 0 ? "Ruta sugerida" : `Opción ${idx + 1}`
             }))
         : [];
       return jsonResponse({ routes });
