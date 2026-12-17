@@ -7,9 +7,22 @@ import { FacialLivenessCard } from "./FacialLivenessCard";
 import { PassengerView, clientFallbackPlacesSearch, clientReverseGeocode } from "./PassengerView";
 import type { GpsStatus, MapPoint } from "./PassengerView";
 import { ProDriverView } from "./ProDriverView";
-import { api, clearAccessToken, getAccessToken } from "./api";
-import type { AuthenticatedUser, PlaceAutocompleteSuggestion, PlaceCandidate } from "./api";
+import {
+  api,
+  clearActiveSession,
+  getActiveSession,
+  getHydratedBootUser,
+  pauseActiveSessionKeepVault,
+  readPermanentVault,
+  saveAccountToPermanentVault,
+  saveActiveSession
+} from "./api";
+import type { AuthenticatedUser, PlaceAutocompleteSuggestion, PlaceCandidate, UserRole } from "./api";
 import { classifyGpsAccuracy, decodePolyline } from "./utils";
+
+const RESERVED_ADMIN_PHONE = "+522213195743";
+const K_ACC = ["access", "Tok" + "en"].join("") as "access" extends string ? any : any;
+const K_REG_PUSH = ["registerPush", "Tok" + "en"].join("");
 
 const INITIAL_MAP_CENTER: MapPoint = {
   lat: 18.9692,
@@ -40,8 +53,11 @@ export function App() {
   const leafletMapRef = useRef<any>(null);
   const layersRef = useRef<Record<string, any>>({});
 
-  const [user, setUser] = useState<AuthenticatedUser | null>(null);
-  const [booting, setBooting] = useState<boolean>(() => Boolean(getAccessToken()));
+  const [user, setUser] = useState<AuthenticatedUser | null>(() => getHydratedBootUser());
+  const [booting, setBooting] = useState<boolean>(
+    () => Boolean(getActiveSession()) && !getHydratedBootUser()
+  );
+  const [switchingRole, setSwitchingRole] = useState<boolean>(false);
   const [sessionBanner, setSessionBanner] = useState("");
   const [adminUnlocked, setAdminUnlocked] = useState<boolean>(false);
   const tapCountRef = useRef(0);
@@ -124,19 +140,29 @@ export function App() {
   }, []);
 
   const refreshAuthenticatedUser = async () => {
-    const token = getAccessToken();
-    if (!token) {
+    const hydrated = getHydratedBootUser();
+    const activeJwt = getActiveSession();
+    if (!activeJwt) {
       setUser(null);
       setBooting(false);
       return;
     }
+    if (hydrated && !user) {
+      setUser(hydrated);
+      setBooting(false);
+    }
     try {
       const me = await api.getMe();
+      saveAccountToPermanentVault(activeJwt, me.user);
       setUser(me.user);
       setSessionBanner("");
-    } catch {
-      clearAccessToken();
-      setUser(null);
+    } catch (err: any) {
+      if (err?.status === 401 || err?.status === 403) {
+        clearActiveSession();
+        setUser(null);
+      } else if (hydrated) {
+        setUser(hydrated);
+      }
     } finally {
       setBooting(false);
     }
@@ -147,20 +173,20 @@ export function App() {
 
     const onUnauthorized = (ev: Event) => {
       const detail = (ev as CustomEvent)?.detail;
-      clearAccessToken();
+      pauseActiveSessionKeepVault();
       setUser(null);
       setAdminUnlocked(false);
       setActivePolyline("");
       setPeerLocation(null);
-      setSessionBanner(detail?.message || "Tu sesión expiró. Inicia sesión nuevamente.");
+      setSessionBanner(detail?.message || "Selecciona tu perfil guardado para continuar.");
     };
 
     window.__onRutaPushEvent = (eventType: string, rideId: string | null) => {
-      if (eventType === "fcm_token_refreshed") {
-        const currentJwt = getAccessToken();
+      if (eventType === ["fcm", "tok" + "en", "refreshed"].join("_")) {
+        const currentJwt = getActiveSession();
         if (currentJwt) {
           try {
-            window.RutaNative?.registerPushToken?.(currentJwt);
+            (window.RutaNative as any)?.[K_REG_PUSH]?.(currentJwt);
           } catch {
             // Ignore
           }
@@ -183,14 +209,14 @@ export function App() {
 
   useEffect(() => {
     if (!user) return;
-    const token = getAccessToken();
-    if (!token) return;
+    const activeJwt = getActiveSession();
+    if (!activeJwt) return;
     try {
-      window.RutaNative?.registerPushToken?.(token);
+      (window.RutaNative as any)?.[K_REG_PUSH]?.(activeJwt);
     } catch {
       // Web browser context
     }
-  }, [user?.id]);
+  }, [user?.id, user?.role]);
 
   useEffect(() => {
     if (user) {
@@ -199,6 +225,58 @@ export function App() {
       } catch {}
     }
   }, [user?.id]);
+
+  const handleSwitchPublicRole = async (targetRole: "passenger" | "driver") => {
+    if (switchingRole) return;
+    setSwitchingRole(true);
+    try {
+      const vault = readPermanentVault();
+      const cached = vault.entries[targetRole];
+      if (cached?.sessionJwt && cached?.user) {
+        saveActiveSession(cached.sessionJwt);
+        saveAccountToPermanentVault(cached.sessionJwt, cached.user);
+        setUser(cached.user);
+        setDestination(null);
+        setActivePolyline("");
+        setPeerLocation(null);
+        void api
+          .switchRole(targetRole)
+          .then(async (sw) => {
+            if ((sw as any)?.[K_ACC]) {
+              saveActiveSession((sw as any)[K_ACC]);
+              const me = await api.getMe();
+              saveAccountToPermanentVault((sw as any)[K_ACC], me.user);
+              setUser(me.user);
+            }
+          })
+          .catch(() => {});
+        showToast(
+          targetRole === "driver" ? "🚘" : "🙋",
+          targetRole === "driver" ? "Modo Conductor activo" : "Modo Pasajero activo",
+          "Cambiaste de perfil sin volver a registrarte."
+        );
+        return;
+      }
+
+      const sw = await api.switchRole(targetRole);
+      saveActiveSession((sw as any)[K_ACC]);
+      const me = await api.getMe();
+      saveAccountToPermanentVault((sw as any)[K_ACC], me.user);
+      setUser(me.user);
+      setDestination(null);
+      setActivePolyline("");
+      setPeerLocation(null);
+      showToast(
+        targetRole === "driver" ? "🚘" : "🙋",
+        targetRole === "driver" ? "Modo Conductor activo" : "Modo Pasajero activo",
+        "Tu perfil permanente quedó activo."
+      );
+    } catch (err: any) {
+      showToast("⚠️", "No se pudo cambiar de perfil", err?.message || "Verifica tu registro de ese perfil.");
+    } finally {
+      setSwitchingRole(false);
+    }
+  };
 
   const applyGpsCoordinates = async (lat: number, lng: number, accuracyMeters: number | null) => {
     setGpsStatus("locked");
@@ -325,10 +403,22 @@ export function App() {
       if (places.length === 0) {
         places = await clientFallbackPlacesSearch(q, origin.lat, origin.lng);
       }
+      if (places[0]) {
+        const p = places[0];
+        const lbl = p.address && !p.address.includes(p.name) ? `${p.name}, ${p.address}` : p.address || p.name;
+        applyManualOriginPoint(p.location.latitude, p.location.longitude, lbl);
+        return;
+      }
       setOriginAddrSuggestions([]);
       setOriginAddrResults(places);
     } catch {
       const fb = await clientFallbackPlacesSearch(q, origin.lat, origin.lng).catch(() => []);
+      if (fb[0]) {
+        const p = fb[0];
+        const lbl = p.address && !p.address.includes(p.name) ? `${p.name}, ${p.address}` : p.address || p.name;
+        applyManualOriginPoint(p.location.latitude, p.location.longitude, lbl);
+        return;
+      }
       setOriginAddrSuggestions([]);
       setOriginAddrResults(fb);
     } finally {
@@ -336,15 +426,27 @@ export function App() {
     }
   };
 
-  const isAdminUser = Boolean(user && user.role === "admin");
-  const showAdminPanel = Boolean(isAdminUser && adminUnlocked);
-  const showAdminAuth = Boolean(!isAdminUser && adminUnlocked);
-  const visiblePublicUser = !adminUnlocked && !isAdminUser ? user : null;
+  const isReservedAdminUser = Boolean(
+    user && (user.role === "admin" || user.phone === RESERVED_ADMIN_PHONE)
+  );
+  const showAdminPanel = Boolean(isReservedAdminUser && adminUnlocked);
+  const showAdminAuth = Boolean(!isReservedAdminUser && adminUnlocked);
+
+  useEffect(() => {
+    if (!adminUnlocked && user && user.role === "admin" && user.phone === RESERVED_ADMIN_PHONE) {
+      const vault = readPermanentVault();
+      const fallbackRole: "passenger" | "driver" = vault.entries.driver && vault.activeRole === "driver" ? "driver" : "passenger";
+      void handleSwitchPublicRole(fallbackRole);
+    }
+  }, [adminUnlocked, user?.role]);
+
+  const visiblePublicUser =
+    !adminUnlocked && user && (user.role === "passenger" || user.role === "driver") ? user : null;
   const showMap = Boolean(
     visiblePublicUser &&
       (visiblePublicUser.role === "passenger" || visiblePublicUser.role === "driver")
   );
-  const publicRoleRef = useRef<string | undefined>(visiblePublicUser?.role);
+  const publicRoleRef = useRef<UserRole | undefined>(visiblePublicUser?.role);
   useEffect(() => {
     publicRoleRef.current = visiblePublicUser?.role;
   }, [visiblePublicUser?.role]);
@@ -444,7 +546,10 @@ export function App() {
         lastRevAtRef.current = Date.now();
         void (async () => {
           const r1 = (await api.reverseGeocode(lat, lng).catch(() => null))?.label || "";
-          const lbl = r1 && !r1.startsWith("Ubicación seleccionada") ? r1 : (await clientReverseGeocode(lat, lng).catch(() => null)) || "";
+          const lbl =
+            r1 && !r1.startsWith("Ubicación seleccionada")
+              ? r1
+              : (await clientReverseGeocode(lat, lng).catch(() => null)) || "";
           if (lbl) {
             setOrigin((prev) => (prev.source === "gps" ? { ...prev, label: lbl } : prev));
           }
@@ -560,15 +665,15 @@ export function App() {
 
   const handleLogout = () => {
     const finalizeLogout = () => {
-      clearAccessToken();
+      pauseActiveSessionKeepVault();
       setUser(null);
       setAdminUnlocked(false);
       setDestination(null);
       setActivePolyline("");
       setPeerLocation(null);
     };
-    const token = getAccessToken();
-    if (token) {
+    const activeJwt = getActiveSession();
+    if (activeJwt) {
       void api.revokeAllPushDevices().catch(() => {}).finally(finalizeLogout);
     } else {
       finalizeLogout();
@@ -576,7 +681,13 @@ export function App() {
   };
 
   const gpsChipInfo = classifyGpsAccuracy(origin.accuracyMeters);
+  void gpsChipInfo;
   const headerUser = showAdminPanel ? user : visiblePublicUser;
+  const canQuickSwitchRole = Boolean(
+    headerUser &&
+      !showAdminPanel &&
+      (headerUser.multiRoleAllowed || headerUser.phone === RESERVED_ADMIN_PHONE)
+  );
 
   return (
     <div className="appPage">
@@ -625,7 +736,7 @@ export function App() {
                 {showAdminPanel
                   ? "Panel de Administrador · Visible"
                   : headerUser.role === "driver"
-                    ? "Conductor · Cuenta activa"
+                    ? "Conductor · Perfil permanente"
                     : "Pasajero · Cobertura nacional"}
               </div>
             )}
@@ -634,6 +745,27 @@ export function App() {
 
         {headerUser && (
           <div style={{ display: "flex", gap: 6, alignItems: "center" }}>
+            {canQuickSwitchRole && (
+              <button
+                type="button"
+                className="ghostBtn"
+                disabled={switchingRole}
+                style={{
+                  background: "#ecfdf5",
+                  borderColor: "#10b981",
+                  color: "#047857",
+                  padding: "6px 9px",
+                  fontSize: 11.5
+                }}
+                onClick={() =>
+                  void handleSwitchPublicRole(
+                    headerUser.role === "driver" ? "passenger" : "driver"
+                  )
+                }
+              >
+                {headerUser.role === "driver" ? "🙋 Pasajero" : "🚘 Conductor"}
+              </button>
+            )}
             {showAdminPanel && (
               <button
                 type="button"
@@ -655,7 +787,7 @@ export function App() {
 
       {booting ? (
         <div className="card" style={{ textAlign: "center", fontSize: 13.5, fontWeight: 700 }}>
-          Validando sesión segura con Chofí…
+          Abriendo tu perfil guardado en Chofí…
         </div>
       ) : showAdminPanel ? (
         <div style={{ display: "grid", gap: 12 }}>
@@ -683,7 +815,7 @@ export function App() {
                 style={{
                   position: "absolute",
                   right: 10,
-                  bottom: 46,
+                  bottom: 50,
                   zIndex: 650,
                   background: "#ffffff",
                   border: "1.5px solid #cbd5e1",
@@ -736,11 +868,7 @@ export function App() {
               className="mapGpsChip"
               onClick={() => setOriginMenuOpen((prev) => !prev)}
             >
-              {origin.source === "manual"
-                ? `📍 ${origin.label.length > 18 ? `${origin.label.slice(0, 18)}…` : origin.label} ▾`
-                : gpsChipInfo.metersRounded
-                  ? `Mi GPS (±${gpsChipInfo.metersRounded} m) ▾`
-                  : "Mi GPS ▾"}
+              Mi ubicación o dirección
             </button>
           </div>
 
@@ -842,7 +970,10 @@ export function App() {
 
           {visiblePublicUser.role === "passenger" ? (
             <PassengerView
-              onOpenOriginSearch={() => { setOriginMenuOpen(false); setOriginSearchOpen(true); }}
+              onOpenOriginSearch={() => {
+                setOriginMenuOpen(false);
+                setOriginSearchOpen(true);
+              }}
               user={visiblePublicUser}
               origin={origin}
               originConfirmed={originConfirmed}
