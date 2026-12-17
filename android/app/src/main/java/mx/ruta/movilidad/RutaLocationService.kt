@@ -219,8 +219,6 @@ class RutaLocationService : Service(), LocationListener {
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onTaskRemoved(rootIntent: Intent?) {
-        stopTracking()
-        stopSelf()
         super.onTaskRemoved(rootIntent)
     }
 
