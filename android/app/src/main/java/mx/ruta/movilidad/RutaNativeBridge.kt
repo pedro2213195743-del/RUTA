@@ -41,6 +41,7 @@ class RutaNativeBridge(
     private val prefs = context.getSharedPreferences("ruta_config", Context.MODE_PRIVATE)
     private val pushPrefs = context.getSharedPreferences("ruta_push", Context.MODE_PRIVATE)
     private val profilePrefs = context.getSharedPreferences("ruta_profile", Context.MODE_PRIVATE)
+    private val vaultPrefs = context.getSharedPreferences("ruta_permanent_vault", Context.MODE_PRIVATE)
     private val mapsLocale = Locale("es", "MX")
     private val geoPool = Executors.newFixedThreadPool(4)
     private val geoCache = ConcurrentHashMap<String, JSONObject>()
@@ -292,6 +293,20 @@ class RutaNativeBridge(
 
         geoPool.execute {
             try {
+                val nearFuture = geoPool.submit(
+                    Callable {
+                        runCatching {
+                            Geocoder(context, mapsLocale).getFromLocationName(
+                                q,
+                                8,
+                                (cLat - 0.08).coerceAtLeast(14.0),
+                                (cLng - 0.08).coerceAtLeast(-118.6),
+                                (cLat + 0.08).coerceAtMost(33.5),
+                                (cLng + 0.08).coerceAtMost(-86.0)
+                            ).orEmpty()
+                        }.getOrDefault(emptyList())
+                    }
+                )
                 val localFuture = geoPool.submit(
                     Callable {
                         runCatching {
@@ -325,7 +340,12 @@ class RutaNativeBridge(
                 val nationalHits = runCatching { nationalFuture.get(1900, TimeUnit.MILLISECONDS) }.getOrDefault(emptyList())
 
                 val mergedRaw = mutableListOf<Address>()
-                for (cand in (localHits + nationalHits)) {
+                val nearHits = runCatching { nearFuture.get(1900, TimeUnit.MILLISECONDS) }.getOrDefault(emptyList())
+                val sortedCandidates = (nearHits + localHits + nationalHits)
+                    .filter { it.hasLatitude() && it.hasLongitude() && isMexicoCoord(it.latitude, it.longitude) }
+                    .sortedBy { (it.latitude - cLat) * (it.latitude - cLat) + (it.longitude - cLng) * (it.longitude - cLng) }
+
+                for (cand in sortedCandidates) {
                     if (!cand.hasLatitude() || !cand.hasLongitude()) continue
                     val y = cand.latitude
                     val x = cand.longitude
@@ -485,7 +505,26 @@ return profilePrefs.getString("open_session", "")?.trim().orEmpty()
 }
 
 @JavascriptInterface
-fun ensureBackgroundActive(): Boolean {
+    fun savePermanentVault(valStr: String): Boolean {
+        if (!isTrustedCaller()) return false
+        val clean = valStr.trim()
+        if (clean.isEmpty()) {
+            vaultPrefs.edit().remove("saved_vault_v1").apply()
+        } else {
+            vaultPrefs.edit().putString("saved_vault_v1", clean).apply()
+            onEnsureBackground()
+        }
+        return true
+    }
+
+    @JavascriptInterface
+    fun readPermanentVault(): String {
+        if (!isTrustedCaller()) return ""
+        return vaultPrefs.getString("saved_vault_v1", "")?.trim().orEmpty()
+    }
+
+    @JavascriptInterface
+    fun ensureBackgroundActive(): Boolean {
 if (!isTrustedCaller()) return false
 onEnsureBackground()
 return true
