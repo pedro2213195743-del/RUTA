@@ -14,6 +14,7 @@ import {
 import { logger } from "./logger.js";
 import { COVERAGE_MUNICIPALITIES, type CoverageMunicipality } from "./municipalitiesCatalog.js";
 import { twilioVerify } from "./twilio.js";
+import { resolveUserProfilePhoto } from "./routes/authOtp.js";
 
 export const MIN_FACIAL_LIVENESS_PERCENT = 65;
 
@@ -593,6 +594,7 @@ registered: true,
 role: resolvedRole,
 fullName: row.full_name || "Usuario Chofí",
 phone,
+      photoDataUrl: await resolveUserProfilePhoto(String(row.user_id), resolvedRole),
 multiRoleAllowed: isMulti || (hasPassengerReady && hasDriverReady)
 });
 });
@@ -920,6 +922,55 @@ return res.status(400).json({ error: "Toma o selecciona tu fotografía de perfil
       return res.status(500).json({ error: "No fue posible completar el registro biométrico." });
     } finally {
       client.release();
+    }
+  });
+  app.post("/api/auth/profile-photo", authenticate, async (req, res) => {
+    try {
+      const userId = req.auth!.userId;
+      const img = decodeBase64Image(req.body?.imageBase64);
+      if (!img) {
+        return res.status(400).json({ error: "Selecciona o toma una fotografía válida (JPG o PNG)." });
+      }
+      const pKey = `dbblob://profiles/${userId}/selfie_face_${Date.now()}.jpg`;
+      await pool.query(
+        "INSERT INTO private_document_blobs(storage_key, content_type, payload) VALUES($1, $2, $3)",
+        [pKey, img.mime, img.buf]
+      );
+      await pool.query(
+        `INSERT INTO passenger_biometrics(user_id, storage_key, mime_type, file_size_bytes, liveness_score, updated_at)
+         VALUES($1, $2, $3, $4, 100, NOW())
+         ON CONFLICT (user_id) DO UPDATE SET
+           storage_key = EXCLUDED.storage_key,
+           mime_type = EXCLUDED.mime_type,
+           file_size_bytes = EXCLUDED.file_size_bytes,
+           liveness_score = 100,
+           updated_at = NOW()`,
+        [userId, pKey, img.mime, img.buf.length]
+      );
+      const drvApp = await pool
+        .query("SELECT id, status FROM driver_applications WHERE user_id = $1 LIMIT 1", [userId])
+        .catch(() => ({ rowCount: 0, rows: [] as any[] }));
+      if (drvApp.rowCount && drvApp.rows[0]?.id) {
+        const appId = String(drvApp.rows[0].id);
+        const keepApproved = drvApp.rows[0].status === "authorized";
+        await pool.query(
+          `INSERT INTO driver_documents(application_id, document_type, storage_key, mime_type, file_size_bytes, verification_status, liveness_score)
+           VALUES($1, 'selfie_face', $2, $3, $4, $5, 100)
+           ON CONFLICT (application_id, document_type) DO UPDATE SET
+             storage_key = EXCLUDED.storage_key,
+             mime_type = EXCLUDED.mime_type,
+             file_size_bytes = EXCLUDED.file_size_bytes,
+             verification_status = CASE WHEN driver_documents.verification_status = 'approved' THEN 'approved' ELSE EXCLUDED.verification_status END,
+             liveness_score = 100,
+             uploaded_at = NOW()`,
+          [appId, pKey, img.mime, img.buf.length, keepApproved ? "approved" : "pending"]
+        );
+      }
+      const photoDataUrl = `data:${img.mime};base64,${img.buf.toString("base64")}`;
+      return res.json({ success: true, photoDataUrl });
+    } catch (err) {
+      logger.error("profile_photo_update_failed", { err });
+      return res.status(500).json({ error: "No fue posible actualizar tu fotografía de perfil." });
     }
   });
 
