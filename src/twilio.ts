@@ -45,7 +45,7 @@ export async function checkOtpSendAllowed(phone: string, ip: string): Promise<bo
     [phone, ip]
   );
   const row = limits.rows[0];
-  return !(row.last_minute >= 1 || row.last_day >= 12 || row.ip_last_hour >= 30);
+  return !(row.last_minute >= 1 || row.last_day >= 5 || row.ip_last_hour >= 20);
 }
 
 export async function recordOtpSendEvent(phone: string, ip: string): Promise<void> {
@@ -69,7 +69,7 @@ export async function checkOtpVerifyAllowed(phone: string, ip: string): Promise<
     [phone, ip]
   );
   const row = limits.rows[0];
-  return !(row.failed_phone >=  8 || row.failed_ip >= 25);
+  return !(row.failed_phone >= 5 || row.failed_ip >= 15);
 }
 
 export async function recordOtpVerifyEvent(
