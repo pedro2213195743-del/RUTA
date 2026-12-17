@@ -529,7 +529,6 @@ export function AuthView({
 
             {errMsg && <div className="statusBanner error">{errMsg}</div>}
 
-          {!selectedRoleAlreadySaved && (
           <button
               type="button"
               className="btnPrimary"
@@ -561,7 +560,6 @@ export function AuthView({
 
             {errMsg && <div className="statusBanner error">{errMsg}</div>}
 
-          {!selectedRoleAlreadySaved && (
           <button
               type="button"
               className="btnPrimary"
