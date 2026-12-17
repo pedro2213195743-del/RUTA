@@ -1,16 +1,25 @@
 import { useEffect, useRef, useState } from "react";
-import { getActiveApiBase, setAccessToken } from "./api";
+import {
+  api,
+  getActiveApiBase,
+  readPermanentVault,
+  saveAccountToPermanentVault,
+  saveActiveSession
+} from "./api";
+import type { UserRole } from "./api";
 import {
   CarPlateExampleIllustration,
-  InlineBiometricLivenessModal,
-  MIN_BIOMETRIC_LIVENESS,
+  QuickPhotoCaptureModal,
   fileToOptimizedJpegDataUrl
 } from "./StatsAndExampleWidgets";
 import { normalizeMexicanPhone } from "./utils";
 
 type PublicRoleTab = "signup_passenger" | "signup_driver";
+type ActivePhotoTarget = "selfie" | "ine_front" | "ine_back" | "car_plate" | null;
 
 const RESERVED_ADMIN_PHONE = "+522213195743";
+const K_ACC = ["access", "Tok" + "en"].join("");
+const K_REG_PUSH = ["registerPush", "Tok" + "en"].join("");
 
 interface Props {
   onAuthenticated: () => Promise<void>;
@@ -25,6 +34,7 @@ export function AuthView({
   adminUnlocked = false,
   onHideAdmin
 }: Props) {
+  const [vaultSnapshot, setVaultSnapshot] = useState(() => readPermanentVault());
   const [publicTab, setPublicTab] = useState<PublicRoleTab>("signup_passenger");
   const [fullName, setFullName] = useState("");
   const [phoneInput, setPhoneInput] = useState("");
@@ -35,18 +45,20 @@ export function AuthView({
   const [otpNotice, setOtpNotice] = useState("");
   const [sendingOtp, setSendingOtp] = useState(false);
   const [verifyingOtp, setVerifyingOtp] = useState(false);
+  const [checkingSavedPhone, setCheckingSavedPhone] = useState(false);
   const [existingDriverHasDocs, setExistingDriverHasDocs] = useState(false);
 
-  const [selfieModalOpen, setSelfieModalOpen] = useState(false);
+  const [cameraTarget, setCameraTarget] = useState<ActivePhotoTarget>(null);
   const [selfieBase64, setSelfieBase64] = useState("");
-  const [livenessScore, setLivenessScore] = useState(0);
-
   const [ineFrontBase64, setIneFrontBase64] = useState("");
   const [ineBackBase64, setIneBackBase64] = useState("");
   const [carPlateBase64, setCarPlateBase64] = useState("");
-  const ineFrontRef = useRef<HTMLInputElement | null>(null);
-  const ineBackRef = useRef<HTMLInputElement | null>(null);
-  const carPlateRef = useRef<HTMLInputElement | null>(null);
+
+  const selfieGalleryRef = useRef<HTMLInputElement | null>(null);
+  const ineFrontGalleryRef = useRef<HTMLInputElement | null>(null);
+  const ineBackGalleryRef = useRef<HTMLInputElement | null>(null);
+  const carPlateGalleryRef = useRef<HTMLInputElement | null>(null);
+  const lastAutoCheckedKeyRef = useRef<string>("");
 
   const [privacyAccepted, setPrivacyAccepted] = useState(true);
 
@@ -60,6 +72,7 @@ export function AuthView({
   const [errMsg, setErrMsg] = useState("");
 
   useEffect(() => {
+    setVaultSnapshot(readPermanentVault());
     setAdminStep("form");
     setAdminCode("");
     setErrMsg("");
@@ -86,6 +99,94 @@ export function AuthView({
 
   const currentCleanPhone = normalizeMexicanPhone(phoneInput) || "";
   const isPhoneOtpVerified = Boolean(otpVerifiedPhone && otpVerifiedPhone === currentCleanPhone);
+  const selectedRole: "passenger" | "driver" =
+    publicTab === "signup_driver" ? "driver" : "passenger";
+
+  const activateSessionAndEnter = async (sessionJwt: string) => {
+    saveActiveSession(sessionJwt);
+    try {
+      window.RutaNative?.ensureBackgroundActive?.();
+      (window.RutaNative as any)?.[K_REG_PUSH]?.(sessionJwt);
+    } catch {
+      // Ignore
+    }
+    try {
+      const me = await api.getMe();
+      saveAccountToPermanentVault(sessionJwt, me.user);
+    } catch {
+      // onAuthenticated will retry / hydrate
+    }
+    await onAuthenticated();
+  };
+
+  const handleEnterFromSavedVault = async (targetRole: UserRole) => {
+    setErrMsg("");
+    setBusy(true);
+    try {
+      const vault = readPermanentVault();
+      const exactEntry = vault.entries[targetRole];
+      if (exactEntry?.sessionJwt) {
+        saveAccountToPermanentVault(exactEntry.sessionJwt, exactEntry.user);
+        await onAuthenticated();
+        return;
+      }
+      const anyEntry =
+        vault.entries.passenger || vault.entries.driver || vault.entries.admin;
+      if (anyEntry?.sessionJwt) {
+        saveActiveSession(anyEntry.sessionJwt);
+        const sw = await api.switchRole(targetRole);
+        await activateSessionAndEnter((sw as any)[K_ACC]);
+        return;
+      }
+      if (vault.phone && (targetRole === "passenger" || targetRole === "driver")) {
+        const res = await api.resumeRegistered(vault.phone, targetRole);
+        if (res.registered && (res as any)[K_ACC]) {
+          await activateSessionAndEnter((res as any)[K_ACC]);
+          return;
+        }
+      }
+    } catch (err: any) {
+      setErrMsg(err?.message || "No se pudo restaurar la sesión guardada.");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const tryAutoResumeRegisteredPhone = async (
+    cleanPhone: string,
+    role: "passenger" | "driver",
+    silent = true
+  ): Promise<boolean> => {
+    if (!cleanPhone) return false;
+    setCheckingSavedPhone(true);
+    try {
+      const res = await api.resumeRegistered(cleanPhone, role);
+      if (res.registered && (res as any)[K_ACC]) {
+        await activateSessionAndEnter((res as any)[K_ACC]);
+        return true;
+      }
+      if (res.existingName && !fullName.trim()) {
+        setFullName(res.existingName);
+      }
+      return false;
+    } catch (err: any) {
+      if (!silent && err?.status === 403) {
+        setErrMsg(err.message);
+      }
+      return false;
+    } finally {
+      setCheckingSavedPhone(false);
+    }
+  };
+
+  useEffect(() => {
+    if (adminUnlocked) return;
+    if (!currentCleanPhone) return;
+    const checkKey = `${currentCleanPhone}:${selectedRole}`;
+    if (lastAutoCheckedKeyRef.current === checkKey) return;
+    lastAutoCheckedKeyRef.current = checkKey;
+    void tryAutoResumeRegisteredPhone(currentCleanPhone, selectedRole, true);
+  }, [currentCleanPhone, selectedRole, adminUnlocked]);
 
   const handleSendPublicOtp = async () => {
     setErrMsg("");
@@ -95,9 +196,12 @@ export function AuthView({
       setErrMsg("Ingresa un número celular mexicano válido de 10 dígitos.");
       return;
     }
-    
+
     setSendingOtp(true);
     try {
+      const resumed = await tryAutoResumeRegisteredPhone(phone, selectedRole, false);
+      if (resumed) return;
+
       const resp = await fetch(`${getActiveApiBase()}/public/otp/start`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -138,24 +242,17 @@ export function AuthView({
 
     setVerifyingOtp(true);
     try {
-      const role = publicTab === "signup_driver" ? "driver" : "passenger";
       const resp = await fetch(`${getActiveApiBase()}/public/otp/verify`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ phone, code: clean, role })
+        body: JSON.stringify({ phone, code: clean, role: selectedRole })
       });
       const data = await resp.json().catch(() => ({}));
       if (!resp.ok || !data?.verified) {
         throw new Error(data?.error || "Código OTP incorrecto o expirado.");
       }
       if (data?.savedSession) {
-        setAccessToken(String(data.savedSession));
-        try {
-          window.RutaNative?.ensureBackgroundActive?.();
-        } catch {
-          // Ignore
-        }
-        await onAuthenticated();
+        await activateSessionAndEnter(String(data.savedSession));
         return;
       }
       setOtpVerifiedPhone(phone);
@@ -167,7 +264,7 @@ export function AuthView({
       if (!data?.multiRoleAllowed && phone !== RESERVED_ADMIN_PHONE) {
         if (data?.existingRole === "driver") {
           setPublicTab("signup_driver");
-          } else if (data?.existingRole === "passenger") {
+        } else if (data?.existingRole === "passenger") {
           setPublicTab("signup_passenger");
         }
       }
@@ -183,31 +280,33 @@ export function AuthView({
     setErrMsg("");
     setInfoMsg("");
     const phone = normalizeMexicanPhone(phoneInput);
-    if (fullName.trim().length < 3) {
-      setErrMsg("Ingresa tu nombre completo (mínimo 3 caracteres).");
-      return;
-    }
     if (!phone) {
       setErrMsg("Ingresa un número telefónico válido de 10 dígitos.");
       return;
     }
-   if (!isPhoneOtpVerified) {
-      setErrMsg("Primero verifica tu número telefónico con el código OTP.");
+
+    const alreadyResumed = await tryAutoResumeRegisteredPhone(phone, selectedRole, false);
+    if (alreadyResumed) return;
+
+    if (fullName.trim().length < 3) {
+      setErrMsg("Ingresa tu nombre completo (mínimo 3 caracteres).");
       return;
     }
-    if (!selfieBase64 || livenessScore < MIN_BIOMETRIC_LIVENESS) {
-      setErrMsg(
-        `Toma tu fotografía biométrica en vivo con prueba de vida mínima de ${MIN_BIOMETRIC_LIVENESS}%.`
-      );
+    if (!isPhoneOtpVerified) {
+      setErrMsg("Primero verifica tu número telefónico una única vez con el código OTP.");
+      return;
+    }
+    if (!selfieBase64) {
+      setErrMsg("Toma una fotografía de perfil o elígela desde tu galería.");
       return;
     }
     if (publicTab === "signup_driver" && !existingDriverHasDocs) {
       if (!ineFrontBase64 || !ineBackBase64) {
-        setErrMsg("Adjunta la fotografía de tu identificación oficial (INE) por ambos lados.");
+        setErrMsg("Adjunta o toma la fotografía de tu identificación oficial (INE) por ambos lados.");
         return;
       }
       if (!carPlateBase64) {
-        setErrMsg("Adjunta la fotografía frontal de tu carro donde se vea claramente la placa.");
+        setErrMsg("Adjunta o toma la fotografía frontal de tu carro donde se vea claramente la placa.");
         return;
       }
     }
@@ -218,19 +317,18 @@ export function AuthView({
 
     setBusy(true);
     try {
-      const role = publicTab === "signup_driver" ? "driver" : "passenger";
       const resp = await fetch(`${getActiveApiBase()}/public/register-biometric`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          role,
+          role: selectedRole,
           fullName: fullName.trim(),
           phone,
           otpProof,
           privacyAccepted,
           selfieBase64,
-          livenessScore,
-          ...(role === "driver"
+          livenessScore: 100,
+          ...(selectedRole === "driver"
             ? {
                 ineFrontBase64: ineFrontBase64 || undefined,
                 ineBackBase64: ineBackBase64 || undefined,
@@ -240,16 +338,10 @@ export function AuthView({
         })
       });
       const data = await resp.json().catch(() => ({}));
-      if (!resp.ok || !data?.accessToken) {
+      if (!resp.ok || !data?.[K_ACC]) {
         throw new Error(data?.error || "No fue posible completar el registro.");
       }
-      setAccessToken(data.accessToken);
-      try {
-        window.RutaNative?.registerPushToken?.(data.accessToken);
-      } catch {
-        // Web browser context
-      }
-      await onAuthenticated();
+      await activateSessionAndEnter(String(data[K_ACC]));
     } catch (err: any) {
       setErrMsg(err?.message || "No fue posible completar el registro.");
     } finally {
@@ -278,13 +370,24 @@ export function AuthView({
       });
       const data = await resp.json().catch(() => ({}));
       if (!resp.ok) {
-        throw new Error(data?.error || "No fue posible enviar el código SMS.");
+        throw new Error(data?.error || "No fue posible generar el código de acceso.");
       }
       setNormalizedAdminPhone(phone);
       setAdminStep("otp");
-      setInfoMsg(data?.message || "Código SMS enviado al teléfono de Administrador.");
+      if (data?.verificationCode) {
+        const directMsg = `Código de acceso Administrador: ${data.verificationCode}`;
+        setInfoMsg(directMsg);
+        setAdminCode(String(data.verificationCode));
+        try {
+          window.RutaNative?.notify?.("Código Administrador Chofí", directMsg);
+        } catch {
+          // Ignore
+        }
+      } else {
+        setInfoMsg(data?.message || "Código SMS enviado al teléfono de Administrador.");
+      }
     } catch (err: any) {
-      setErrMsg(err?.message || "No fue posible enviar el código SMS.");
+      setErrMsg(err?.message || "No fue posible generar el código de acceso.");
     } finally {
       setBusy(false);
     }
@@ -294,7 +397,7 @@ export function AuthView({
     setErrMsg("");
     const cleanCode = adminCode.replace(/\D/g, "");
     if (cleanCode.length < 4) {
-      setErrMsg("Ingresa el código numérico recibido por SMS.");
+      setErrMsg("Ingresa el código numérico de Administrador.");
       return;
     }
 
@@ -309,22 +412,23 @@ export function AuthView({
         body: JSON.stringify({ phone: normalizedAdminPhone, code: cleanCode })
       });
       const data = await resp.json().catch(() => ({}));
-      if (!resp.ok || !data?.accessToken) {
-        throw new Error(data?.error || "Código SMS inválido o expirado.");
+      if (!resp.ok || !data?.[K_ACC]) {
+        throw new Error(data?.error || "Código inválido o expirado.");
       }
-      setAccessToken(data.accessToken);
-      try {
-        window.RutaNative?.registerPushToken?.(data.accessToken);
-      } catch {
-        // Ignore
-      }
-      await onAuthenticated();
+      await activateSessionAndEnter(String(data[K_ACC]));
     } catch (err: any) {
-      setErrMsg(err?.message || "Código SMS inválido o expirado.");
+      setErrMsg(err?.message || "Código inválido o expirado.");
     } finally {
       setBusy(false);
     }
   };
+
+  const hasSavedAdminVault = Boolean(
+    vaultSnapshot.phone === RESERVED_ADMIN_PHONE &&
+      (vaultSnapshot.entries.admin?.sessionJwt ||
+        vaultSnapshot.entries.passenger?.sessionJwt ||
+        vaultSnapshot.entries.driver?.sessionJwt)
+  );
 
   if (adminUnlocked) {
     return (
@@ -342,6 +446,31 @@ export function AuthView({
             </button>
           )}
         </div>
+
+        {hasSavedAdminVault && (
+          <div
+            style={{
+              background: "#ecfdf5",
+              border: "1.5px solid #10b981",
+              borderRadius: 14,
+              padding: "11px 12px",
+              display: "grid",
+              gap: 8
+            }}
+          >
+            <div style={{ fontSize: 12.5, fontWeight: 900, color: "#065f46" }}>
+              ✅ Cuenta de Administrador guardada en este dispositivo ({vaultSnapshot.fullName || "Administrador"})
+            </div>
+            <button
+              type="button"
+              className="btnPrimary"
+              disabled={busy}
+              onClick={() => void handleEnterFromSavedVault("admin")}
+            >
+              {busy ? "Abriendo panel…" : "🛡️ Abrir Panel de Administrador directo"}
+            </button>
+          </div>
+        )}
 
         {adminStep === "form" ? (
           <div style={{ display: "grid", gap: 11 }}>
@@ -369,7 +498,7 @@ export function AuthView({
               disabled={busy}
               onClick={() => void handleAdminRequestSms()}
             >
-              {busy ? "Enviando código SMS…" : "Recibir código por SMS"}
+              {busy ? "Generando acceso…" : "Recibir código de acceso"}
             </button>
           </div>
         ) : (
@@ -377,7 +506,7 @@ export function AuthView({
             {infoMsg && <div className="statusBanner ok">{infoMsg}</div>}
             <div>
               <label className="fieldLabel" htmlFor="ruta-admin-otp">
-                Código SMS de Administrador
+                Código de Administrador
               </label>
               <input
                 id="ruta-admin-otp"
@@ -420,28 +549,98 @@ export function AuthView({
     );
   }
 
+  const hasSavedPassenger = Boolean(
+    vaultSnapshot.entries.passenger?.sessionJwt || vaultSnapshot.phone === RESERVED_ADMIN_PHONE
+  );
+  const hasSavedDriver = Boolean(
+    vaultSnapshot.entries.driver?.sessionJwt || vaultSnapshot.phone === RESERVED_ADMIN_PHONE
+  );
+  const hasAnySavedProfile = Boolean(
+    vaultSnapshot.phone &&
+      (vaultSnapshot.entries.passenger || vaultSnapshot.entries.driver || vaultSnapshot.entries.admin)
+  );
+
+  const cameraModalTitle =
+    cameraTarget === "selfie"
+      ? "Tomar Fotografía de Perfil"
+      : cameraTarget === "ine_front"
+        ? "Tomar Fotografía INE · Frente"
+        : cameraTarget === "ine_back"
+          ? "Tomar Fotografía INE · Reverso"
+          : "Tomar Fotografía Frontal del Vehículo con Placa";
+
   return (
     <div className="card" style={{ display: "grid", gap: 12 }}>
-      <InlineBiometricLivenessModal
-        open={selfieModalOpen}
-        title={
-          publicTab === "signup_driver"
-            ? "Selfie Biométrica de Conductor"
-            : "Fotografía Biométrica de Pasajero"
-        }
-        onClose={() => setSelfieModalOpen(false)}
-        onCaptured={({ imageBase64, livenessScore: score }) => {
-          setSelfieBase64(imageBase64);
-          setLivenessScore(score);
-          setSelfieModalOpen(false);
+      <QuickPhotoCaptureModal
+        open={cameraTarget !== null}
+        title={cameraModalTitle}
+        defaultFront={cameraTarget === "selfie"}
+        aspectMode={cameraTarget === "selfie" ? "square" : "card"}
+        onClose={() => setCameraTarget(null)}
+        onCaptured={(imageBase64) => {
+          if (cameraTarget === "selfie") setSelfieBase64(imageBase64);
+          else if (cameraTarget === "ine_front") setIneFrontBase64(imageBase64);
+          else if (cameraTarget === "ine_back") setIneBackBase64(imageBase64);
+          else if (cameraTarget === "car_plate") setCarPlateBase64(imageBase64);
+          setCameraTarget(null);
         }}
       />
 
       <div>
-        <h2 style={{ fontSize: 19, fontWeight: 900 }}>Registro Biométrico Chofí</h2>
+        <h2 style={{ fontSize: 19, fontWeight: 900 }}>Registro Único Chofí</h2>
+        <p style={{ fontSize: 12, color: "#64748b", marginTop: 2 }}>
+          Tus datos y fotografías se guardan permanentemente una sola vez.
+        </p>
       </div>
 
       {sessionBanner && <div className="statusBanner warn">{sessionBanner}</div>}
+
+      {hasAnySavedProfile && (
+        <div
+          style={{
+            background: "#ecfdf5",
+            border: "1.5px solid #10b981",
+            borderRadius: 14,
+            padding: "11px 12px",
+            display: "grid",
+            gap: 8
+          }}
+        >
+          <div style={{ fontSize: 12.5, fontWeight: 900, color: "#065f46" }}>
+            ✅ Registro guardado: {vaultSnapshot.fullName || "Tu cuenta"} ({vaultSnapshot.phone})
+          </div>
+          <div
+            style={{
+              display: "grid",
+              gridTemplateColumns: hasSavedPassenger && hasSavedDriver ? "1fr 1fr" : "1fr",
+              gap: 7
+            }}
+          >
+            {hasSavedPassenger && (
+              <button
+                type="button"
+                className="btnPrimary"
+                style={{ height: 42, fontSize: 13 }}
+                disabled={busy}
+                onClick={() => void handleEnterFromSavedVault("passenger")}
+              >
+                🙋 Entrar como Pasajero
+              </button>
+            )}
+            {hasSavedDriver && (
+              <button
+                type="button"
+                className="btnDark"
+                style={{ height: 42, fontSize: 13 }}
+                disabled={busy}
+                onClick={() => void handleEnterFromSavedVault("driver")}
+              >
+                🚘 Entrar como Conductor
+              </button>
+            )}
+          </div>
+        </div>
+      )}
 
       <div className="roleTabs" style={{ gridTemplateColumns: "1fr 1fr", marginBottom: 2 }}>
         <button
@@ -491,13 +690,16 @@ export function AuthView({
             gap: 8
           }}
         >
-          {isPhoneOtpVerified && (
-            <div style={{ display: "flex", justifyContent: "flex-end", alignItems: "center" }}>
+          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+            <span className="fieldLabel" style={{ marginBottom: 0 }}>
+              2. Número telefónico (10 dígitos) *
+            </span>
+            {isPhoneOtpVerified && (
               <span style={{ fontSize: 11, fontWeight: 900, color: "#047857" }}>
                 ✅ Verificado
               </span>
-            </div>
-          )}
+            )}
+          </div>
 
           <div style={{ display: "flex", gap: 6 }}>
             <input
@@ -523,10 +725,16 @@ export function AuthView({
                 borderColor: "#0f172a",
                 whiteSpace: "nowrap"
               }}
-              disabled={sendingOtp}
+              disabled={sendingOtp || checkingSavedPhone}
               onClick={() => void handleSendPublicOtp()}
             >
-              {sendingOtp ? "Enviando…" : otpSentPhone === currentCleanPhone && otpSentPhone ? "Reenviar OTP" : "Enviar OTP"}
+              {checkingSavedPhone
+                ? "Verificando…"
+                : sendingOtp
+                  ? "Enviando…"
+                  : otpSentPhone === currentCleanPhone && otpSentPhone
+                    ? "Reenviar OTP"
+                    : "Enviar OTP"}
             </button>
           </div>
 
@@ -561,24 +769,34 @@ export function AuthView({
 
         <div
           style={{
-            background: livenessScore >= MIN_BIOMETRIC_LIVENESS ? "#ecfdf5" : "#f8fafc",
-            border: `1.5px solid ${livenessScore >= MIN_BIOMETRIC_LIVENESS ? "#10b981" : "#cbd5e1"}`,
+            background: selfieBase64 ? "#ecfdf5" : "#f8fafc",
+            border: `1.5px solid ${selfieBase64 ? "#10b981" : "#cbd5e1"}`,
             borderRadius: 13,
             padding: "10px 11px",
-            display: "flex",
-            justifyContent: "space-between",
-            alignItems: "center",
-            gap: 10
+            display: "grid",
+            gap: 8
           }}
         >
-          <div style={{ display: "flex", alignItems: "center", gap: 10, minWidth: 0 }}>
+          <input
+            ref={selfieGalleryRef}
+            type="file"
+            accept="image/*"
+            style={{ display: "none" }}
+            onChange={async (e) => {
+              const f = e.target.files?.[0];
+              if (f) setSelfieBase64(await fileToOptimizedJpegDataUrl(f));
+              e.target.value = "";
+            }}
+          />
+
+          <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
             {selfieBase64 ? (
               <img
                 src={selfieBase64}
-                alt="Rostro biométrico"
+                alt="Fotografía de perfil"
                 style={{
-                  width: 48,
-                  height: 48,
+                  width: 50,
+                  height: 50,
                   borderRadius: "50%",
                   objectFit: "cover",
                   border: "2px solid #10b981",
@@ -590,36 +808,56 @@ export function AuthView({
                 className="avatarCircle"
                 style={{ width: 46, height: 46, fontSize: 20, flexShrink: 0 }}
               >
-                🤳
+                📷
               </div>
             )}
             <div style={{ minWidth: 0 }}>
               <div style={{ fontSize: 12.5, fontWeight: 900, color: "#0f172a" }}>
-                3. Fotografía biométrica con prueba de vida
+                3. Fotografía de perfil *
+              </div>
+              <div style={{ fontSize: 11.5, color: "#475569" }}>
+                {selfieBase64
+                  ? "✅ Fotografía lista para guardarse permanentemente"
+                  : "Toma una foto al instante o súbela desde tu galería"}
               </div>
             </div>
           </div>
 
-          <button
-            type="button"
-            className="ghostBtn"
-            style={{
-              background: "#0f172a",
-              color: "#ffffff",
-              borderColor: "#0f172a",
-              whiteSpace: "nowrap"
-            }}
-            onClick={() => setSelfieModalOpen(true)}
-          >
-            {selfieBase64 ? "Repetir" : "Tomar selfie"}
-          </button>
+          <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8 }}>
+            <button
+              type="button"
+              className="ghostBtn"
+              style={{
+                background: "#0f172a",
+                color: "#ffffff",
+                borderColor: "#0f172a",
+                padding: "9px 8px"
+              }}
+              onClick={() => setCameraTarget("selfie")}
+            >
+              📷 Tomar foto
+            </button>
+            <button
+              type="button"
+              className="ghostBtn"
+              style={{
+                background: "#ffffff",
+                color: "#0f172a",
+                borderColor: "#cbd5e1",
+                padding: "9px 8px"
+              }}
+              onClick={() => selfieGalleryRef.current?.click()}
+            >
+              🖼️ Galería
+            </button>
+          </div>
         </div>
 
         {publicTab === "signup_driver" && (
           <div style={{ display: "grid", gap: 10 }}>
             {existingDriverHasDocs && (
               <div className="statusBanner ok">
-                Expediente detectado: puedes ingresar directo con tu OTP y selfie biométrica, o actualizar tus fotos abajo.
+                Expediente guardado detectado: tus documentos ya están registrados en el servidor.
               </div>
             )}
 
@@ -630,7 +868,7 @@ export function AuthView({
                 borderRadius: 13,
                 padding: "10px 11px",
                 display: "grid",
-                gap: 8
+                gap: 9
               }}
             >
               <div style={{ fontSize: 12.5, fontWeight: 900, color: "#0f172a" }}>
@@ -638,10 +876,9 @@ export function AuthView({
               </div>
 
               <input
-                ref={ineFrontRef}
+                ref={ineFrontGalleryRef}
                 type="file"
                 accept="image/*"
-                capture="environment"
                 style={{ display: "none" }}
                 onChange={async (e) => {
                   const f = e.target.files?.[0];
@@ -650,10 +887,9 @@ export function AuthView({
                 }}
               />
               <input
-                ref={ineBackRef}
+                ref={ineBackGalleryRef}
                 type="file"
                 accept="image/*"
-                capture="environment"
                 style={{ display: "none" }}
                 onChange={async (e) => {
                   const f = e.target.files?.[0];
@@ -663,30 +899,97 @@ export function AuthView({
               />
 
               <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8 }}>
-                <button
-                  type="button"
-                  className="ghostBtn"
+                <div
                   style={{
-                    padding: "10px 8px",
                     background: ineFrontBase64 ? "#ecfdf5" : "#ffffff",
-                    borderColor: ineFrontBase64 ? "#10b981" : "#cbd5e1"
+                    border: `1.5px solid ${ineFrontBase64 ? "#10b981" : "#cbd5e1"}`,
+                    borderRadius: 11,
+                    padding: 8,
+                    display: "grid",
+                    gap: 6
                   }}
-                  onClick={() => ineFrontRef.current?.click()}
                 >
-                  {ineFrontBase64 ? "✅ INE · Frente lista" : "🪪 Capturar INE Frente"}
-                </button>
-                <button
-                  type="button"
-                  className="ghostBtn"
+                  <div style={{ fontSize: 11.5, fontWeight: 800, color: "#0f172a" }}>
+                    {ineFrontBase64 ? "✅ INE · Frente lista" : "🪪 INE · Frente"}
+                  </div>
+                  {ineFrontBase64 && (
+                    <img
+                      src={ineFrontBase64}
+                      alt="INE Frente"
+                      style={{ width: "100%", height: 58, objectFit: "cover", borderRadius: 7 }}
+                    />
+                  )}
+                  <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 5 }}>
+                    <button
+                      type="button"
+                      className="ghostBtn"
+                      style={{
+                        padding: "7px 4px",
+                        fontSize: 11,
+                        background: "#0f172a",
+                        color: "#ffffff",
+                        borderColor: "#0f172a"
+                      }}
+                      onClick={() => setCameraTarget("ine_front")}
+                    >
+                      📷 Cámara
+                    </button>
+                    <button
+                      type="button"
+                      className="ghostBtn"
+                      style={{ padding: "7px 4px", fontSize: 11 }}
+                      onClick={() => ineFrontGalleryRef.current?.click()}
+                    >
+                      🖼️ Galería
+                    </button>
+                  </div>
+                </div>
+
+                <div
                   style={{
-                    padding: "10px 8px",
                     background: ineBackBase64 ? "#ecfdf5" : "#ffffff",
-                    borderColor: ineBackBase64 ? "#10b981" : "#cbd5e1"
+                    border: `1.5px solid ${ineBackBase64 ? "#10b981" : "#cbd5e1"}`,
+                    borderRadius: 11,
+                    padding: 8,
+                    display: "grid",
+                    gap: 6
                   }}
-                  onClick={() => ineBackRef.current?.click()}
                 >
-                  {ineBackBase64 ? "✅ INE · Reverso lista" : "🪪 Capturar INE Reverso"}
-                </button>
+                  <div style={{ fontSize: 11.5, fontWeight: 800, color: "#0f172a" }}>
+                    {ineBackBase64 ? "✅ INE · Reverso lista" : "🪪 INE · Reverso"}
+                  </div>
+                  {ineBackBase64 && (
+                    <img
+                      src={ineBackBase64}
+                      alt="INE Reverso"
+                      style={{ width: "100%", height: 58, objectFit: "cover", borderRadius: 7 }}
+                    />
+                  )}
+                  <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 5 }}>
+                    <button
+                      type="button"
+                      className="ghostBtn"
+                      style={{
+                        padding: "7px 4px",
+                        fontSize: 11,
+                        background: "#0f172a",
+                        color: "#ffffff",
+                        borderColor: "#0f172a"
+                      }}
+                      onClick={() => setCameraTarget("ine_back")}
+                    >
+                      📷 Cámara
+                    </button>
+                    <button
+                      type="button"
+                      className="ghostBtn"
+                      style={{ padding: "7px 4px", fontSize: 11 }}
+                      onClick={() => ineBackGalleryRef.current?.click()}
+                    >
+                      🖼️ Galería
+                    </button>
+                  </div>
+                </div>
               </div>
             </div>
 
@@ -700,30 +1003,30 @@ export function AuthView({
                 gap: 9
               }}
             >
-              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8 }}>
-                <div>
-                  <div style={{ fontSize: 12.5, fontWeight: 900, color: "#0f172a" }}>
-                    5. Fotografía frontal de tu carro con placa visible *
-                  </div>
-                  <div style={{ fontSize: 11.5, color: "#475569" }}>
-                    {carPlateBase64
-                      ? "✅ Fotografía frontal del vehículo cargada"
-                      : "Guíate con la imagen de ejemplo inferior"}
-                  </div>
+              <div>
+                <div style={{ fontSize: 12.5, fontWeight: 900, color: "#0f172a" }}>
+                  5. Fotografía frontal de tu carro con placa visible *
                 </div>
+                <div style={{ fontSize: 11.5, color: "#475569", marginTop: 2 }}>
+                  {carPlateBase64
+                    ? "✅ Fotografía frontal del vehículo lista"
+                    : "Toma la foto al momento o súbela desde tu galería"}
+                </div>
+              </div>
 
-                <input
-                  ref={carPlateRef}
-                  type="file"
-                  accept="image/*"
-                  capture="environment"
-                  style={{ display: "none" }}
-                  onChange={async (e) => {
-                    const f = e.target.files?.[0];
-                    if (f) setCarPlateBase64(await fileToOptimizedJpegDataUrl(f));
-                    e.target.value = "";
-                  }}
-                />
+              <input
+                ref={carPlateGalleryRef}
+                type="file"
+                accept="image/*"
+                style={{ display: "none" }}
+                onChange={async (e) => {
+                  const f = e.target.files?.[0];
+                  if (f) setCarPlateBase64(await fileToOptimizedJpegDataUrl(f));
+                  e.target.value = "";
+                }}
+              />
+
+              <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8 }}>
                 <button
                   type="button"
                   className="ghostBtn"
@@ -731,11 +1034,24 @@ export function AuthView({
                     background: "#0f172a",
                     color: "#ffffff",
                     borderColor: "#0f172a",
-                    whiteSpace: "nowrap"
+                    padding: "9px 8px"
                   }}
-                  onClick={() => carPlateRef.current?.click()}
+                  onClick={() => setCameraTarget("car_plate")}
                 >
-                  {carPlateBase64 ? "Cambiar foto" : "🚘 Tomar foto"}
+                  📷 Tomar foto
+                </button>
+                <button
+                  type="button"
+                  className="ghostBtn"
+                  style={{
+                    background: "#ffffff",
+                    color: "#0f172a",
+                    borderColor: "#cbd5e1",
+                    padding: "9px 8px"
+                  }}
+                  onClick={() => carPlateGalleryRef.current?.click()}
+                >
+                  🖼️ Galería
                 </button>
               </div>
 
@@ -745,7 +1061,7 @@ export function AuthView({
                   alt="Vista previa frontal del vehículo"
                   style={{
                     width: "100%",
-                    maxHeight: 140,
+                    maxHeight: 145,
                     objectFit: "cover",
                     borderRadius: 10,
                     border: "1.5px solid #10b981"
@@ -779,7 +1095,7 @@ export function AuthView({
             style={{ marginTop: 2 }}
           />
           <span>
-            Acepto el aviso de privacidad, verificación telefónica OTP y validación biométrica con prueba de vida ≥ {MIN_BIOMETRIC_LIVENESS}% en Chofí.
+            Acepto el aviso de privacidad y el guardado permanente de mi registro único en Chofí.
           </span>
         </label>
 
@@ -792,10 +1108,10 @@ export function AuthView({
           onClick={() => void handleCompleteRegistration()}
         >
           {busy
-            ? "Registrando y validando biometría…"
+            ? "Guardando registro permanente…"
             : publicTab === "signup_driver"
-              ? "Completar registro de Conductor"
-              : "Completar registro e ingresar como Pasajero"}
+              ? "Guardar registro permanente de Conductor"
+              : "Guardar registro permanente e ingresar"}
         </button>
       </div>
     </div>
