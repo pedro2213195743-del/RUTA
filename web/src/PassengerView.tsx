@@ -704,13 +704,45 @@ export function PassengerView({
 
   // Autocompletado Google Places API (New) para Destino
   const [noDestHits, setNoDestHits] = useState(false);
+  const latestDestSuggestionsRef = useRef<PlaceAutocompleteSuggestion[]>([]);
+  const destBlurTimerRef = useRef<number | null>(null);
+  const destQueryRef = useRef<string>("");
+
+  const formatSuggestionDistance = (meters: number | null | undefined): string => {
+    if (typeof meters !== "number" || !Number.isFinite(meters) || meters < 0) return "";
+    if (meters < 1000) return `${Math.max(10, Math.round(meters))} m`;
+    return `${(meters / 1000).toFixed(1)} km`;
+  };
+
+  const applyPlaceCandidateAsDestination = (p: PlaceCandidate) => {
+    const lbl =
+      p.address && !p.address.includes(p.name) ? `${p.name}, ${p.address}` : p.address || p.name;
+    onSetDestination({
+      lat: p.location.latitude,
+      lng: p.location.longitude,
+      label: lbl,
+      source: "manual"
+    });
+    destQueryRef.current = lbl;
+    setDestQuery(lbl);
+    latestDestSuggestionsRef.current = [];
+    setDestSuggestions([]);
+    setDestResults([]);
+    setNoDestHits(false);
+  };
 
   const handleDestInputChange = (text: string) => {
+    if (destBlurTimerRef.current) window.clearTimeout(destBlurTimerRef.current);
+    destQueryRef.current = text;
     setDestQuery(text);
+    if (destination) {
+      onSetDestination(null);
+    }
     setDestResults([]);
     setNoDestHits(false);
     if (destDebRef.current) window.clearTimeout(destDebRef.current);
     if (text.trim().length < 2) {
+      latestDestSuggestionsRef.current = [];
       setDestSuggestions([]);
       return;
     }
@@ -721,50 +753,47 @@ export function PassengerView({
         const res = await api
           .autocompletePlaces(q, destSessionRef.current, { latitude: origin.lat, longitude: origin.lng })
           .catch(() => ({ suggestions: [] as PlaceAutocompleteSuggestion[] }));
+        if (destQueryRef.current.trim() !== q) return;
         if (res.suggestions && res.suggestions.length > 0) {
+          latestDestSuggestionsRef.current = res.suggestions;
           setDestSuggestions(res.suggestions);
           setDestResults([]);
           setNoDestHits(false);
           return;
         }
         const fb = await clientFallbackPlacesSearch(q, origin.lat, origin.lng);
+        if (destQueryRef.current.trim() !== q) return;
+        latestDestSuggestionsRef.current = [];
         setDestSuggestions([]);
         setDestResults(fb);
         setNoDestHits(fb.length === 0);
       } catch {
         const fb = await clientFallbackPlacesSearch(q, origin.lat, origin.lng).catch(() => []);
+        if (destQueryRef.current.trim() !== q) return;
+        latestDestSuggestionsRef.current = [];
         setDestSuggestions([]);
         setDestResults(fb);
         setNoDestHits(fb.length === 0);
       } finally {
         setSearchingDest(false);
       }
-    }, 220);
+    }, 200);
   };
 
   const handlePickDestSuggestion = async (s: PlaceAutocompleteSuggestion) => {
+    if (destBlurTimerRef.current) window.clearTimeout(destBlurTimerRef.current);
+    if (destDebRef.current) window.clearTimeout(destDebRef.current);
     setSearchingDest(true);
     setErrMsg("");
     setNoDestHits(false);
     try {
       const res = await api.getPlaceDetails(s.placeId, destSessionRef.current);
       destSessionRef.current = createPlacesSessionToken();
-      const p = res.place;
-      const lbl = p.address && !p.address.includes(p.name) ? `${p.name}, ${p.address}` : p.address || p.name;
-      const finalLabel = lbl || s.fullText;
-      onSetDestination({ lat: p.location.latitude, lng: p.location.longitude, label: finalLabel, source: "manual" });
-      setDestQuery(finalLabel);
-      setDestSuggestions([]);
-      setDestResults([]);
+      applyPlaceCandidateAsDestination(res.place);
     } catch {
       const fb = await clientFallbackPlacesSearch(s.fullText || s.mainText, origin.lat, origin.lng).catch(() => []);
       if (fb[0]) {
-        const p = fb[0];
-        const lbl = p.address && !p.address.includes(p.name) ? `${p.name}, ${p.address}` : p.address || p.name;
-        onSetDestination({ lat: p.location.latitude, lng: p.location.longitude, label: lbl, source: "manual" });
-        setDestQuery(lbl);
-        setDestSuggestions([]);
-        setDestResults([]);
+        applyPlaceCandidateAsDestination(fb[0]);
       } else {
         setErrMsg("No se pudieron obtener las coordenadas exactas del destino.");
       }
@@ -774,29 +803,55 @@ export function PassengerView({
   };
 
   const handleSearchDestDirect = async () => {
-    const q = destQuery.trim();
+    if (destBlurTimerRef.current) window.clearTimeout(destBlurTimerRef.current);
+    const q = destQueryRef.current.trim() || destQuery.trim();
     if (q.length < 2) return;
     if (destDebRef.current) window.clearTimeout(destDebRef.current);
+
+    if (latestDestSuggestionsRef.current.length > 0) {
+      await handlePickDestSuggestion(latestDestSuggestionsRef.current[0]);
+      return;
+    }
+
     setSearchingDest(true);
     setErrMsg("");
     setNoDestHits(false);
     try {
-      const res = await api.searchPlaces(q, { latitude: origin.lat, longitude: origin.lng }).catch(() => ({ places: [] as PlaceCandidate[] }));
+      const res = await api
+        .searchPlaces(q, { latitude: origin.lat, longitude: origin.lng })
+        .catch(() => ({ places: [] as PlaceCandidate[] }));
       let places = res.places || [];
       if (places.length === 0) {
         places = await clientFallbackPlacesSearch(q, origin.lat, origin.lng);
       }
-      setDestSuggestions([]);
-      setDestResults(places);
-      setNoDestHits(places.length === 0);
+      if (places[0]) {
+        applyPlaceCandidateAsDestination(places[0]);
+      } else {
+        setDestSuggestions([]);
+        setDestResults([]);
+        setNoDestHits(true);
+      }
     } catch {
       const fb = await clientFallbackPlacesSearch(q, origin.lat, origin.lng).catch(() => []);
-      setDestSuggestions([]);
-      setDestResults(fb);
-      setNoDestHits(fb.length === 0);
+      if (fb[0]) {
+        applyPlaceCandidateAsDestination(fb[0]);
+      } else {
+        setDestSuggestions([]);
+        setDestResults([]);
+        setNoDestHits(true);
+      }
     } finally {
       setSearchingDest(false);
     }
+  };
+
+  const handleDestInputBlur = () => {
+    if (destBlurTimerRef.current) window.clearTimeout(destBlurTimerRef.current);
+    destBlurTimerRef.current = window.setTimeout(() => {
+      if (!destination && destQueryRef.current.trim().length >= 3) {
+        void handleSearchDestDirect();
+      }
+    }, 200);
   };
 
   const handleRequestRide = async () => {
@@ -1429,6 +1484,7 @@ export function PassengerView({
             className="destInput"
             value={destination && !destQuery ? destination.label : destQuery}
             onChange={(e) => handleDestInputChange(e.target.value)}
+            onBlur={handleDestInputBlur}
             onKeyDown={(e) => e.key === "Enter" && void handleSearchDestDirect()}
             placeholder="Autocompletar calle y número o establecimiento…"
           />
@@ -1437,7 +1493,10 @@ export function PassengerView({
               type="button"
               className="ghostBtn"
               style={{ padding: "4px 8px" }}
+              onMouseDown={(e) => e.preventDefault()}
               onClick={() => {
+                destQueryRef.current = "";
+                latestDestSuggestionsRef.current = [];
                 setDestQuery("");
                 setDestSuggestions([]);
                 setDestResults([]);
@@ -1453,6 +1512,7 @@ export function PassengerView({
             className="ghostBtn"
             style={{ background: "#0f172a", color: "#ffffff", borderColor: "#0f172a" }}
             disabled={searchingDest}
+            onMouseDown={(e) => e.preventDefault()}
             onClick={() => void handleSearchDestDirect()}
           >
             {searchingDest ? "…" : "Buscar"}
@@ -1473,19 +1533,35 @@ export function PassengerView({
 
         {destSuggestions.length > 0 && (
           <div className="suggestList">
-            {destSuggestions.map((s) => (
-              <button
-                key={s.placeId}
-                type="button"
-                className="suggestItem"
-                onClick={() => void handlePickDestSuggestion(s)}
-              >
-                <div>
-                  <b>{s.mainText}</b>
-                  <small>{s.secondaryText}</small>
-                </div>
-              </button>
-            ))}
+            {destSuggestions.map((s, idx) => {
+              const distLbl = formatSuggestionDistance(s.distanceMeters);
+              return (
+                <button
+                  key={s.placeId}
+                  type="button"
+                  className="suggestItem"
+                  style={idx === 0 ? { background: "#f0fdf4" } : undefined}
+                  onMouseDown={(e) => e.preventDefault()}
+                  onClick={() => void handlePickDestSuggestion(s)}
+                >
+                  <div style={{ width: "100%" }}>
+                    <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8 }}>
+                      <b>{s.mainText}</b>
+                      {idx === 0 ? (
+                        <span className="coloniaBadge" style={{ marginTop: 0, flexShrink: 0 }}>
+                          {distLbl ? `Más cercana · ${distLbl}` : "Más cercana"}
+                        </span>
+                      ) : distLbl ? (
+                        <span style={{ fontSize: 11, fontWeight: 700, color: "#64748b", flexShrink: 0 }}>
+                          {distLbl}
+                        </span>
+                      ) : null}
+                    </div>
+                    <small>{s.secondaryText}</small>
+                  </div>
+                </button>
+              );
+            })}
           </div>
         )}
 
