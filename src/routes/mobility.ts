@@ -2,6 +2,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { Router } from "express";
 import { z } from "zod";
 import { pool } from "../db.js";
+import { resolveDriverVehiclePhoto, resolveUserProfilePhoto } from "./authOtp.js";
 import { env } from "../config.js";
 import {
   MAX_PASSENGERS_PER_VEHICLE,
@@ -901,6 +902,7 @@ mobility.get(
     }
     const result = await pool.query(
       `SELECT r.id, r.status, r.origin_label, r.destination_label,
+        r.driver_id AS _driver_id,
          r.origin_lat, r.origin_lng, r.destination_lat, r.destination_lng,
          r.route_meters, r.route_polyline,
          r.quoted_price_mxn, r.passenger_count, r.created_at, r.accepted_at, r.started_at,
@@ -928,8 +930,17 @@ mobility.get(
        LIMIT 1`,
       [req.auth.userId]
     );
+   let activeRideRow = result.rows[0] || null;
+    if (activeRideRow) {
+      const { _driver_id, ...restRide } = activeRideRow;
+      activeRideRow = {
+        ...restRide,
+        driver_photo_url: _driver_id ? await resolveUserProfilePhoto(_driver_id, "driver") : null,
+        driver_car_photo_url: _driver_id ? await resolveDriverVehiclePhoto(_driver_id) : null
+      };
+    }
     res.setHeader("Cache-Control", "no-store");
-    return res.json({ ride: result.rows[0] || null });
+    return res.json({ ride: activeRideRow });
   })
 );
 
@@ -959,18 +970,40 @@ mobility.get(
     if (active.rowCount) {
       return res.json({ rides: [], isOnline: true, hasActiveRide: true });
     }
-    const result = await pool.query(
-      `SELECT r.id, r.origin_label, r.destination_label, r.origin_lat, r.origin_lng,
+   const result = await pool.query(
+      `SELECT r.id, r.passenger_id AS _passenger_id, COALESCE(pu.full_name, 'Pasajero Chofí') AS passenger_name,
+         COALESCE(pr.avg_stars, 0)::double precision AS passenger_rating_average,
+         COALESCE(pr.rating_count, 0)::int AS passenger_rating_count,
+         r.origin_label, r.destination_label, r.origin_lat, r.origin_lng,
          r.destination_lat, r.destination_lng,
          r.route_meters, r.route_polyline, r.quoted_price_mxn, r.passenger_count, r.created_at
        FROM rides r
+       LEFT JOIN users pu ON pu.id = r.passenger_id
+       LEFT JOIN LATERAL (
+         SELECT ROUND(AVG(stars)::numeric, 2) AS avg_stars, COUNT(*)::int AS rating_count
+         FROM ride_ratings
+         WHERE ratee_id = r.passenger_id
+       ) pr ON TRUE
        WHERE r.status = 'available'
          AND r.passenger_id <> $1
        ORDER BY r.created_at ASC
        LIMIT 100`,
       [req.auth!.userId]
     );
-    return res.json({ rides: result.rows, isOnline: true });
+    const photoCache = new Map<string, string | null>();
+    const enrichedRides = [];
+    for (const rRow of result.rows) {
+      const { _passenger_id, ...rest } = rRow;
+      let pPhoto: string | null = null;
+      if (_passenger_id) {
+        if (!photoCache.has(_passenger_id)) {
+          photoCache.set(_passenger_id, await resolveUserProfilePhoto(_passenger_id, "passenger"));
+        }
+        pPhoto = photoCache.get(_passenger_id) ?? null;
+      }
+      enrichedRides.push({ ...rest, passenger_photo_url: pPhoto });
+    }
+    return res.json({ rides: enrichedRides, isOnline: true });
   })
 );
 
@@ -988,7 +1021,7 @@ mobility.get(
       return res.status(403).json({ error: "Tu expediente aún no está autorizado." });
     }
     const result = await pool.query(
-      `SELECT r.id, r.status, r.origin_label, r.destination_label,
+      `SELECT r.id, r.status, r.origin_label, r.destination_label, r.passenger_id AS _passenger_id,
          r.origin_lat, r.origin_lng, r.destination_lat, r.destination_lng,
          r.route_meters, r.route_polyline, r.quoted_price_mxn,
          r.passenger_count, r.created_at, r.accepted_at, r.started_at, r.driver_arrived_at, r.completed_at,
@@ -1013,8 +1046,16 @@ mobility.get(
        LIMIT 1`,
       [req.auth!.userId]
     );
+   let mineRideRow = result.rows[0] || null;
+   if (mineRideRow) {
+     const { _passenger_id, ...restMine } = mineRideRow;
+     mineRideRow = {
+       ...restMine,
+       passenger_photo_url: _passenger_id ? await resolveUserProfilePhoto(_passenger_id, "passenger") : null
+       };
+   }
     res.setHeader("Cache-Control", "no-store");
-    return res.json({ ride: result.rows[0] || null });
+    return res.json({ ride:mineRideRow });
   })
 );
 
@@ -1222,7 +1263,8 @@ mobility.get(
          r.origin_lat, r.origin_lng, r.destination_lat, r.destination_lng,
          r.route_meters, r.quoted_price_mxn, r.tariff_mxn_per_km, r.passenger_count,
          r.created_at, r.accepted_at, r.driver_arrived_at, r.started_at, r.completed_at,
-         CASE
+       CASE WHEN $2::boolean THEN r.driver_id ELSE r.passenger_id END AS _counterpart_id,
+       CASE
            WHEN $2::boolean THEN (CASE WHEN r.driver_id IS NOT NULL THEN COALESCE(du.full_name, 'Conductor RUTA') ELSE NULL END)
            ELSE COALESCE(pu.full_name, 'Pasajero RUTA')
          END AS counterpart_name,
@@ -1249,8 +1291,22 @@ mobility.get(
        LIMIT 50`,
       [req.auth.userId, isPassenger]
     );
+   const histPhotos = new Map<string, string | null>();
+   const enrichedHistory = [];
+   const peerRole = isPassenger ? "driver" : "passenger";
+   for (const hRow of result.rows) {
+     const { _counterpart_id, ...restHist } = hRow;
+     let cPhoto: string | null = null;
+     if (_counterpart_id) {
+       if (!histPhotos.has(_counterpart_id)) {
+         histPhotos.set(_counterpart_id, await resolveUserProfilePhoto(_counterpart_id, peerRole));
+       }
+       cPhoto = histPhotos.get(_counterpart_id) ?? null;
+     }
+     enrichedHistory.push({ ...restHist, counterpart_photo_url: cPhoto });
+   }
     res.setHeader("Cache-Control", "no-store");
-    return res.json({ rides: result.rows });
+    return res.json({ rides: enrichedHistory });
   })
 );
 
@@ -1262,7 +1318,7 @@ mobility.get(
       return res.status(403).json({ error: "Solo el pasajero puede consultar este viaje." });
     }
     const result = await pool.query(
-      `SELECT r.id, r.status, r.origin_label, r.destination_label,
+      `SELECT r.id, r.status, r.origin_label, r.destination_label, r.driver_id AS _driver_id,
          r.origin_lat, r.origin_lng, r.destination_lat, r.destination_lng,
          r.route_meters, r.route_polyline,
          r.quoted_price_mxn, r.passenger_count, r.created_at, r.accepted_at, r.started_at, r.completed_at, r.driver_arrived_at,
@@ -1280,8 +1336,13 @@ mobility.get(
       [req.params.id, req.auth!.userId]
     );
     if (!result.rowCount) return res.status(404).json({ error: "Viaje no encontrado." });
+   const { _driver_id, ...ridePayload } = result.rows[0];
     res.setHeader("Cache-Control", "no-store");
-    return res.json(result.rows[0]);
+    return res.json({
+     ...ridePayload,
+     driver_photo_url: _driver_id ? await resolveUserProfilePhoto(_driver_id, "driver") : null,
+     driver_car_photo_url: _driver_id ? await resolveDriverVehiclePhoto(_driver_id) : null
+     })  ;
   })
 );
 
@@ -1290,7 +1351,7 @@ mobility.post(
   requireUuidParams("id"),
   asyncHandler(async (req, res) => {
     if (req.auth?.role !== "passenger") {
-      return res.status(403).json({ error: "Solo el pasajero puede cancelar desde este endpoint." });
+     }) return res.status(403).json({ error: "Solo el pasajero puede cancelar desde este endpoint." });
     }
     const client = await pool.connect();
     let prevStatus = "";
