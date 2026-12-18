@@ -13,12 +13,15 @@ type PeriodMetrics = {
 
 export function UserStatsBanner({
   role,
-  refreshTrigger = 0
+  refreshTrigger = 0,
+  onRatingLoaded
 }: {
   role: "passenger" | "driver";
   refreshTrigger?: number;
+  onRatingLoaded?: (rating: { average: number; count: number }) => void;
 }) {
   const [expanded, setExpanded] = useState(false);
+  const [myRating, setMyRating] = useState<{ average: number; count: number }>({ average: 0, count: 0 });
   const [trips, setTrips] = useState<PeriodMetrics>({
     day: 0,
     week: 0,
@@ -44,6 +47,13 @@ export function UserStatsBanner({
         if (cancelled) return;
         if (d?.trips) setTrips(d.trips);
         if (d?.earningsMxn) setEarnings(d.earningsMxn);
+        if (d?.rating) {
+          const avg = Number(d.rating.average || 0);
+          const cnt = Number(d.rating.count || 0);
+          const r = { average: Number.isFinite(avg) ? avg : 0, count: Number.isFinite(cnt) ? cnt : 0 };
+          setMyRating(r);
+          onRatingLoaded?.(r);
+        }
       } catch {
         // Ignore transient network errors
       }
@@ -72,7 +82,9 @@ export function UserStatsBanner({
         borderRadius: 11,
         padding: expanded ? "8px 10px" : "6px 10px",
         display: "grid",
-        gap: 7
+        gap: 7,
+        boxSizing: "border-box",
+        width: "100%"
       }}
     >
       <button
@@ -86,15 +98,18 @@ export function UserStatsBanner({
           display: "flex",
           justifyContent: "space-between",
           alignItems: "center",
+          flexWrap: "wrap",
           gap: 8,
           cursor: "pointer",
-          textAlign: "left"
+          textAlign: "left",
+          boxSizing: "border-box"
         }}
       >
         <span style={{ fontSize: 11.5, fontWeight: 800, color: "#0f172a" }}>
           {role === "driver"
             ? `📊 Viajes e ingresos · Hoy: ${trips.day} ($${Number(earnings.day || 0).toFixed(0)}) · Total: $${Number(earnings.total || 0).toFixed(0)}`
             : `📊 Mis viajes · Hoy: ${trips.day} · Total: ${trips.total}`}
+          <span style={{ display: "inline-flex", alignItems: "center", marginLeft: 6, background: "#fef3c7", color: "#92400e", border: "1px solid #fcd34d", borderRadius: 999, padding: "1px 7px", fontSize: 10.5, fontWeight: 800, whiteSpace: "nowrap" }}>{myRating.count > 0 ? `★ ${myRating.average.toFixed(1)} (${myRating.count})` : "★ Nuevo (sin calificar)"}</span>
         </span>
         <span
           style={{
@@ -110,13 +125,23 @@ export function UserStatsBanner({
       </button>
 
       {expanded && (
-        <div
-          style={{
-            display: "grid",
-            gridTemplateColumns: "repeat(5, minmax(0, 1fr))",
-            gap: 5
-          }}
-        >
+        <div style={{ display: "grid", gap: 7, boxSizing: "border-box", width: "100%" }}>
+          <div style={{ background: "#fffbeb", border: "1px solid #fcd34d", borderRadius: 10, padding: "7px 10px", display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 6, boxSizing: "border-box", width: "100%" }}>
+            <span style={{ fontSize: 11.5, fontWeight: 800, color: "#92400e" }}>
+              {role === "driver" ? "Tu calificación como conductor" : "Tu calificación como pasajero/cliente"}
+            </span>
+            <span style={{ fontSize: 12, fontWeight: 900, color: "#78350f" }}>
+              {myRating.count > 0 ? `★ ${myRating.average.toFixed(2)} · ${myRating.count} ${myRating.count === 1 ? "evaluación" : "evaluaciones"}` : "★ Nuevo · Aún sin calificaciones"}
+            </span>
+          </div>
+          <div
+            style={{
+              display: "grid",
+              gridTemplateColumns: "repeat(5, minmax(0, 1fr))",
+              gap: 5,
+              boxSizing: "border-box"
+            }}
+          >
           {periods.map(({ key, label }) => (
             <div
               key={key}
@@ -167,6 +192,7 @@ export function UserStatsBanner({
               )}
             </div>
           ))}
+          </div>
         </div>
       )}
     </div>
