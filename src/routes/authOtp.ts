@@ -13,7 +13,6 @@ import {
   checkOtpVerifyAllowed,
   recordOtpVerifyEvent
 } from "../twilio.js";
-import { enqueueChofiOtpSms } from "../nationalChofi.js";
 
 export const authOtp = Router();
 
@@ -179,21 +178,17 @@ authOtp.post(
       }
 
       if (isReservedAdmin) {
-        const code = String(randomInt(100000, 1000000));
-        const codeHash = hashAdminDirectCode(phone, code);
+        void randomInt;
+        void hashAdminDirectCode;
+        await twilioVerify("Verifications", { To: phone, Channel: "sms" });
         await pool.query(
           `INSERT INTO public_otp_challenges(phone_e164, code_hash, expires_at, attempts, verified_at, updated_at)
-           VALUES($1, $2, NOW() + INTERVAL '15 minutes', 0, NULL, NOW())
+           VALUES($1, 'TWILIO_VERIFY', NOW() + INTERVAL '15 minutes', 0, NULL, NOW())
            ON CONFLICT (phone_e164) DO UPDATE SET
-             code_hash = $2, expires_at = NOW() + INTERVAL '15 minutes',
+             code_hash = 'TWILIO_VERIFY', expires_at = NOW() + INTERVAL '15 minutes',
              attempts = 0, verified_at = NULL, updated_at = NOW()`,
-          [phone, codeHash]
+          [phone]
         );
-        await enqueueChofiOtpSms(
-          phone,
-          `Chofi: Tu codigo OTP de acceso es ${code}. Vigencia 15 min.`
-        );
-        void twilioVerify("Verifications", { To: phone, Channel: "sms" }).catch(() => undefined);
         return res.json({
           success: true,
           delivery: "sms",
