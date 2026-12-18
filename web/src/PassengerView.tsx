@@ -1002,6 +1002,7 @@ export function PassengerView({
 
   const closeCompletedRide = () => {
     setActiveRide(null);
+    setShowHistory(false);
     setSharingMyGps(false);
     setRatingStatus(null);
     setRatingComment("");
@@ -1396,6 +1397,94 @@ export function PassengerView({
                 Tu calificación fue registrada en el historial del viaje.
               </div>
             )}
+            <div style={{ borderTop: "1px solid #e2e8f0", paddingTop: 10, display: "grid", gap: 8 }}>
+              <button
+                type="button"
+                className="ghostBtn"
+                onClick={() => {
+                  const next = !showHistory;
+                  setShowHistory(next);
+                  if (next) void refreshHistory();
+                }}
+              >
+                {showHistory ? "Ocultar historial y calificaciones" : "⭐ Calificar conductor y ver historial de viajes"}
+              </button>
+
+              {showHistory && (
+                <div style={{ display: "grid", gap: 8, maxHeight: 240, overflowY: "auto" }}>
+                  {loadingHistory ? (
+                    <div style={{ fontSize: 12.5, color: "#64748b" }}>Cargando historial…</div>
+                  ) : historyRides.length === 0 ? (
+                    <div style={{ fontSize: 12.5, color: "#64748b" }}>
+                      Aún no tienes viajes registrados en tu historial.
+                    </div>
+                  ) : (
+                    historyRides.map((h) => (
+                      <div
+                        key={h.id}
+                        style={{
+                          background: "#f8fafc",
+                          border: "1px solid #cbd5e1",
+                          borderRadius: 12,
+                          padding: "9px 11px",
+                          fontSize: 12,
+                          display: "grid",
+                          gap: 4
+                        }}
+                      >
+                        <div style={{ display: "flex", justifyContent: "space-between", fontWeight: 800 }}>
+                          <span>{h.status.toUpperCase()}</span>
+                          <span>${Number(h.quoted_price_mxn).toFixed(2)} MXN</span>
+                        </div>
+                        <div>
+                          <b>{h.origin_label}</b> → <b>{h.destination_label}</b>
+                        </div>
+                        <div style={{ display: "flex", alignItems: "center", gap: 8, color: "#475569" }}>
+                          <Avatar
+                            name={h.counterpart_name || "Conductor"}
+                            photoUrl={h.counterpart_photo_url}
+                            size={32}
+                            onClick={
+                              h.counterpart_photo_url
+                                ? () =>
+                                    onPreviewPhoto?.(
+                                      h.counterpart_photo_url!,
+                                      `Conductor · ${h.counterpart_name || "Chofí"}`
+                                    )
+                                : undefined
+                            }
+                          />
+                          <span>
+                            Conductor: <b>{h.counterpart_name || "Sin asignar"}</b> ·{" "}
+                            {(h.route_meters / 1000).toFixed(2)} km
+                          </span>
+                        </div>
+                        <div style={{ color: "#334155" }}>
+                          Tu calificación al conductor: {h.my_rating ? `${h.my_rating.stars} ★` : "Pendiente de calificar"} · Del conductor:{" "}
+                          {h.received_rating ? `${h.received_rating.stars} ★` : "Sin calificar"}
+                        </div>
+                        {h.can_rate && (
+                          <div style={{ display: "flex", gap: 4, marginTop: 2 }}>
+                            {[1, 2, 3, 4, 5].map((s) => (
+                              <button
+                                key={s}
+                                type="button"
+                                className="ghostBtn"
+                                style={{ flex: 1, padding: "5px 4px" }}
+                                disabled={historyRatingId === h.id}
+                                onClick={() => void handleRateHistoryRide(h.id, s)}
+                              >
+                                {s}★
+                              </button>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+                    ))
+                  )}
+                </div>
+              )}
+            </div>
             <button type="button" className="btnDark" onClick={closeCompletedRide}>
               Solicitar un nuevo viaje
             </button>
@@ -1768,94 +1857,7 @@ export function PassengerView({
         </div>
       )}
 
-      <div style={{ borderTop: "1px solid #e2e8f0", paddingTop: 10, display: "grid", gap: 8 }}>
-        <button
-          type="button"
-          className="ghostBtn"
-          onClick={() => {
-            const next = !showHistory;
-            setShowHistory(next);
-            if (next) void refreshHistory();
-          }}
-        >
-          {showHistory ? "Ocultar historial y calificaciones" : "⭐ Calificar conductor y ver historial de viajes"}
-        </button>
-
-        {showHistory && (
-          <div style={{ display: "grid", gap: 8, maxHeight: 240, overflowY: "auto" }}>
-            {loadingHistory ? (
-              <div style={{ fontSize: 12.5, color: "#64748b" }}>Cargando historial…</div>
-            ) : historyRides.length === 0 ? (
-              <div style={{ fontSize: 12.5, color: "#64748b" }}>
-                Aún no tienes viajes registrados en tu historial.
-              </div>
-            ) : (
-              historyRides.map((h) => (
-                <div
-                  key={h.id}
-                  style={{
-                    background: "#f8fafc",
-                    border: "1px solid #cbd5e1",
-                    borderRadius: 12,
-                    padding: "9px 11px",
-                    fontSize: 12,
-                    display: "grid",
-                    gap: 4
-                  }}
-                >
-                  <div style={{ display: "flex", justifyContent: "space-between", fontWeight: 800 }}>
-                    <span>{h.status.toUpperCase()}</span>
-                    <span>${Number(h.quoted_price_mxn).toFixed(2)} MXN</span>
-                  </div>
-                  <div>
-                    <b>{h.origin_label}</b> → <b>{h.destination_label}</b>
-                  </div>
-                  <div style={{ display: "flex", alignItems: "center", gap: 8, color: "#475569" }}>
-                    <Avatar
-                      name={h.counterpart_name || "Conductor"}
-                      photoUrl={h.counterpart_photo_url}
-                      size={32}
-                      onClick={
-                        h.counterpart_photo_url
-                          ? () =>
-                              onPreviewPhoto?.(
-                                h.counterpart_photo_url!,
-                                `Conductor · ${h.counterpart_name || "Chofí"}`
-                              )
-                          : undefined
-                      }
-                    />
-                    <span>
-                      Conductor: <b>{h.counterpart_name || "Sin asignar"}</b> ·{" "}
-                      {(h.route_meters / 1000).toFixed(2)} km
-                    </span>
-                  </div>
-                  <div style={{ color: "#334155" }}>
-                    Tu calificación al conductor: {h.my_rating ? `${h.my_rating.stars} ★` : "Pendiente de calificar"} · Del conductor:{" "}
-                    {h.received_rating ? `${h.received_rating.stars} ★` : "Sin calificar"}
-                  </div>
-                  {h.can_rate && (
-                    <div style={{ display: "flex", gap: 4, marginTop: 2 }}>
-                      {[1, 2, 3, 4, 5].map((s) => (
-                        <button
-                          key={s}
-                          type="button"
-                          className="ghostBtn"
-                          style={{ flex: 1, padding: "5px 4px" }}
-                          disabled={historyRatingId === h.id}
-                          onClick={() => void handleRateHistoryRide(h.id, s)}
-                        >
-                          {s}★
-                        </button>
-                      ))}
-                    </div>
-                  )}
-                </div>
-              ))
-            )}
-          </div>
-        )}
-      </div>
+      
 
       {errMsg && <div className="statusBanner error">{errMsg}</div>}
     </div>
