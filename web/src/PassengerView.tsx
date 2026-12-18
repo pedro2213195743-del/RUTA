@@ -365,10 +365,12 @@ export function PassengerView({
   const [historyRides, setHistoryRides] = useState<RideHistoryEntry[]>([]);
   const [loadingHistory, setLoadingHistory] = useState(false);
   const [historyRatingId, setHistoryRatingId] = useState<string | null>(null);
+  const [statsTick, setStatsTick] = useState(0);
 
   const [errMsg, setErrMsg] = useState("");
   const pollBusyRef = useRef(false);
   const chatPollBusyRef = useRef(false);
+  const dismissedCompletedIdsRef = useRef<Set<string>>(new Set());
 
   // Si el GPS falla, abrir automáticamente el selector manual de origen
   useEffect(() => {
@@ -379,11 +381,27 @@ export function PassengerView({
 
   // Recuperar viaje activo desde PostgreSQL al iniciar
   useEffect(() => {
+    if (activeRide) return;
     let cancelled = false;
     const restore = async () => {
       try {
         const res = await api.myActivePassengerRide();
         if (!cancelled && res.ride) {
+          if (res.ride.status === "completed") {
+            if (dismissedCompletedIdsRef.current.has(res.ride.id)) return;
+            setRatingStatus({ completed: true, ratedByMe: false });
+            const rStatus = await api.getRideRatingStatus(res.ride.id).catch(() => null);
+            if (!cancelled && rStatus) {
+              setRatingStatus({
+                completed: Boolean(rStatus.completed ?? true),
+                ratedByMe: Boolean(rStatus.ratedByMe)
+              });
+            }
+            if (!cancelled) {
+              setActiveRide(res.ride);
+            }
+            return;
+          }
           setActiveRide(res.ride);
           try {
             sessionStorage.setItem(ACTIVE_RIDE_SESSION_KEY, res.ride.id);
@@ -396,7 +414,7 @@ export function PassengerView({
           return;
         }
         const lastId = sessionStorage.getItem(ACTIVE_RIDE_SESSION_KEY);
-        if (lastId) {
+        if (lastId && !dismissedCompletedIdsRef.current.has(lastId)) {
           const prev = await api.getRide(lastId).catch(() => null);
           if (!cancelled && prev && prev.status === "completed") {
             const rStatus = await api.getRideRatingStatus(lastId).catch(() => null);
@@ -411,10 +429,14 @@ export function PassengerView({
       }
     };
     void restore();
+    const id = window.setInterval(() => {
+      void restore();
+    }, 3500);
     return () => {
       cancelled = true;
+      window.clearInterval(id);
     };
-  }, [user.id]);
+  }, [user.id, activeRide]);
 
   // Cotizar automáticamente con Google Routes API solo cuando origen Y destino estén confirmados y válidos
   useEffect(() => {
@@ -589,6 +611,7 @@ export function PassengerView({
     setHistoryRatingId(rideId);
     try {
       await api.submitRideRating(rideId, selectedStars, "");
+      setStatsTick((t) => t + 1);
       onToast("⭐", "Calificación guardada", "Tu evaluación quedó registrada en el historial.");
       await refreshHistory();
     } catch (err: any) {
@@ -990,8 +1013,23 @@ export function PassengerView({
     setSubmittingRating(true);
     setErrMsg("");
     try {
-      await api.submitRideRating(activeRide.id, stars, ratingComment.trim());
+      const res = await api.submitRideRating(activeRide.id, stars, ratingComment.trim());
       setRatingStatus({ completed: true, ratedByMe: true });
+      setStatsTick((t) => t + 1);
+      if (res?.ratedUser) {
+        setActiveRide((prev: any) =>
+          prev
+            ? {
+                ...prev,
+                driver_rating_average: res.ratedUser.average,
+                driver_rating_count: res.ratedUser.count
+              }
+            : prev
+        );
+      }
+      if (showHistory) {
+        await refreshHistory();
+      }
       onToast("⭐", "Calificación registrada", "Gracias por evaluar tu servicio.");
     } catch (err: any) {
       setErrMsg(err?.message || "No se pudo guardar tu calificación.");
@@ -1001,6 +1039,7 @@ export function PassengerView({
   };
 
   const closeCompletedRide = () => {
+    if (activeRide?.id) dismissedCompletedIdsRef.current.add(activeRide.id);
     setActiveRide(null);
     setShowHistory(false);
     setSharingMyGps(false);
@@ -1090,11 +1129,11 @@ export function PassengerView({
                   <div style={{ color: "#0f172a", fontWeight: 900, fontSize: 14 }}>
                     {activeRide.driver_name}
                   </div>
-                  {Number(activeRide.driver_rating_count || 0) > 0 && (
-                    <div style={{ color: "#475569", fontWeight: 700, fontSize: 11.5 }}>
-                      {Number(activeRide.driver_rating_average).toFixed(1)} ★ · {activeRide.driver_rating_count} viaje(s)
-                    </div>
-                  )}
+                  <div style={{ color: "#475569", fontWeight: 700, fontSize: 11.5 }}>
+                    {Number(activeRide.driver_rating_count || 0) > 0
+                      ? `⭐ ${Number(activeRide.driver_rating_average).toFixed(1)} ★ · ${activeRide.driver_rating_count} evaluación(es)`
+                      : "⭐ Conductor nuevo · Sin calificaciones aún"}
+                  </div>
                 </div>
               </div>
               {activeRide.driver_car_photo_url && (
@@ -1140,6 +1179,53 @@ export function PassengerView({
             </strong>
           </div>
         </div>
+
+        {["available", "accepted"].includes(activeRide.status) && activeRide.start_pin && (
+          <div
+            style={{
+              background: "#065f46",
+              color: "#ffffff",
+              borderRadius: 16,
+              padding: "14px 12px",
+              display: "grid",
+              gap: 10,
+              textAlign: "center",
+              boxShadow: "0 4px 14px rgba(6, 95, 70, 0.28)"
+            }}
+          >
+            <div style={{ fontWeight: 900, fontSize: 13.5, letterSpacing: 0.2 }}>
+              Código PIN de seguridad para iniciar tu viaje
+            </div>
+            <div style={{ display: "flex", justifyContent: "center", gap: 10 }}>
+              {String(activeRide.start_pin)
+                .slice(0, 4)
+                .split("")
+                .map((digit, idx) => (
+                  <div
+                    key={idx}
+                    style={{
+                      width: 50,
+                      height: 58,
+                      borderRadius: 12,
+                      background: "#ffffff",
+                      color: "#0f172a",
+                      fontSize: 30,
+                      fontWeight: 900,
+                      display: "flex",
+                      alignItems: "center",
+                      justifyContent: "center",
+                      boxShadow: "0 2px 6px rgba(15, 23, 42, 0.18)"
+                    }}
+                  >
+                    {digit}
+                  </div>
+                ))}
+            </div>
+            <div style={{ fontSize: 12, color: "#d1fae5", lineHeight: 1.35 }}>
+              Proporciona este código de 4 dígitos al conductor al abordar el vehículo para que pueda iniciar el viaje.
+            </div>
+          </div>
+        )}
 
         {["accepted", "in_progress"].includes(activeRide.status) && (
           <div
@@ -1456,7 +1542,10 @@ export function PassengerView({
                           />
                           <span>
                             Conductor: <b>{h.counterpart_name || "Sin asignar"}</b> ·{" "}
-                            {(h.route_meters / 1000).toFixed(2)} km
+                            {Number(h.counterpart_rating_count || 0) > 0
+                              ? `${Number(h.counterpart_rating_average).toFixed(1)} ★ (${h.counterpart_rating_count})`
+                              : "⭐ Nuevo"}{" "}
+                            · {(h.route_meters / 1000).toFixed(2)} km
                           </span>
                         </div>
                         <div style={{ color: "#334155" }}>
@@ -1585,7 +1674,7 @@ export function PassengerView({
 
   return (
     <div className="card" style={{ display: "grid", gap: 12 }}>
-      <UserStatsBanner role="passenger" refreshTrigger={historyRides.length} />
+      <UserStatsBanner role="passenger" refreshTrigger={statsTick + historyRides.length} />
 
       <div
         style={{
@@ -1858,6 +1947,76 @@ export function PassengerView({
       )}
 
       
+
+      <div style={{ display: "grid", gap: 8 }}>
+        <button
+          type="button"
+          className="ghostBtn"
+          onClick={() => {
+            const next = !showHistory;
+            setShowHistory(next);
+            if (next) void refreshHistory();
+          }}
+        >
+          {showHistory ? "Ocultar historial de viajes" : "Ver historial de viajes y calificar conductor"}
+        </button>
+        {showHistory && (
+          <div style={{ display: "grid", gap: 8 }}>
+            {loadingHistory ? (
+              <div style={{ fontSize: 12, color: "#64748b" }}>Cargando historial…</div>
+            ) : historyRides.length === 0 ? (
+              <div style={{ fontSize: 12, color: "#64748b" }}>Aún no tienes viajes finalizados.</div>
+            ) : (
+              historyRides.map((h) => (
+                <div
+                  key={h.id}
+                  style={{
+                    border: "1px solid #e2e8f0",
+                    borderRadius: 10,
+                    padding: 10,
+                    background: "#ffffff",
+                    display: "grid",
+                    gap: 4,
+                    fontSize: 12
+                  }}
+                >
+                  <div style={{ fontWeight: 800, color: "#0f172a" }}>
+                    {h.origin_label} → {h.destination_label}
+                  </div>
+                  <div style={{ color: "#475569" }}>
+                    Conductor: <b>{h.counterpart_name || "Sin asignar"}</b> ·{" "}
+                    {Number(h.counterpart_rating_count || 0) > 0
+                      ? `${Number(h.counterpart_rating_average).toFixed(1)} ★ (${h.counterpart_rating_count})`
+                      : "⭐ Nuevo"}{" "}
+                    · {(h.route_meters / 1000).toFixed(2)} km
+                  </div>
+                  <div style={{ color: "#334155" }}>
+                    Tu calificación al conductor:{" "}
+                    {h.my_rating ? `${h.my_rating.stars} ★` : "Pendiente de calificar"} · Del conductor a ti:{" "}
+                    {h.received_rating ? `${h.received_rating.stars} ★` : "Sin calificar"}
+                  </div>
+                  {h.can_rate && (
+                    <div style={{ display: "flex", gap: 4, marginTop: 2 }}>
+                      {[1, 2, 3, 4, 5].map((s) => (
+                        <button
+                          key={s}
+                          type="button"
+                          className="ghostBtn"
+                          style={{ flex: 1, padding: "5px 4px" }}
+                          disabled={historyRatingId === h.id}
+                          onClick={() => void handleRateHistoryRide(h.id, s)}
+                        >
+                          {s}★
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              ))
+            )}
+          </div>
+        )}
+      </div>
 
       {errMsg && <div className="statusBanner error">{errMsg}</div>}
     </div>
