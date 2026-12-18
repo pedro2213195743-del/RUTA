@@ -528,6 +528,8 @@ export interface RideHistoryEntry {
   completed_at: string | null;
   counterpart_name: string | null;
   counterpart_photo_url?: string | null;
+  counterpart_rating_average?: number;
+  counterpart_rating_count?: number;
   my_rating: { stars: number; comment: string | null; created_at: string } | null;
   received_rating: { stars: number; comment: string | null; created_at: string } | null;
   can_rate: boolean;
@@ -783,6 +785,7 @@ export const api = {
       route_meters: number;
       quoted_price_mxn: string;
       passenger_count: number;
+      start_pin?: string | null;
     }>("/rides", {
       method: "POST",
       body: JSON.stringify({ quoteId, passengerCount })
@@ -812,6 +815,7 @@ export const api = {
       driver_car_photo_url?: string | null;
       driver_rating_average?: number;
       driver_rating_count?: number;
+      start_pin?: string | null;
     }>(`/rides/${id}`),
 
   getRideHistory: () => request<{ rides: RideHistoryEntry[] }>("/rides/history"),
@@ -842,8 +846,11 @@ export const api = {
   markDriverArrived: (id: string) =>
     request<any>(`/driver/rides/${id}/arrived`, { method: "POST", body: "{}" }),
 
-  startRide: (id: string) =>
-    request<any>(`/driver/rides/${id}/start`, { method: "POST", body: "{}" }),
+  startRide: (id: string, pin?: string) =>
+    request<any>(`/driver/rides/${id}/start`, {
+      method: "POST",
+      body: JSON.stringify(pin && pin.trim() ? { pin: pin.trim() } : {})
+    }),
 
   completeRide: (id: string) =>
     request<any>(`/driver/rides/${id}/complete`, { method: "POST", body: "{}" }),
