@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { api, getActiveSession } from "./api";
+import { Avatar } from "./CameraBox";
 
 export const MIN_BIOMETRIC_LIVENESS = 0;
 
@@ -808,6 +809,284 @@ export function BlockPassengerModal({
             {busy ? "Bloqueando…" : "Confirmar bloqueo"}
           </button>
         </div>
+      </div>
+    </div>
+  );
+}
+
+const SURVEY_PALETTE: Record<
+  number,
+  { color: string; border: string; bg: string; text: string; label: string }
+> = {
+  1: {
+    color: "#ef4444",
+    border: "#dc2626",
+    bg: "#fef2f2",
+    text: "#b91c1c",
+    label: "1 ★ · Muy mala experiencia"
+  },
+  2: {
+    color: "#f97316",
+    border: "#ea580c",
+    bg: "#fff7ed",
+    text: "#c2410c",
+    label: "2 ★ · Por debajo de lo esperado"
+  },
+  3: {
+    color: "#eab308",
+    border: "#ca8a04",
+    bg: "#fefce8",
+    text: "#a16207",
+    label: "3 ★ · Servicio regular / aceptable"
+  },
+  4: {
+    color: "#10b981",
+    border: "#059669",
+    bg: "#ecfdf5",
+    text: "#047857",
+    label: "4 ★ · Muy buen servicio"
+  },
+  5: {
+    color: "#f59e0b",
+    border: "#d97706",
+    bg: "#fffbeb",
+    text: "#b45309",
+    label: "5 ★ · ¡Excelente servicio!"
+  }
+};
+
+export function SatisfactionSurveyModal({
+  open,
+  rideKey = null,
+  targetRole,
+  personName,
+  personPhotoUrl = null,
+  personRatingAverage = null,
+  personRatingCount = null,
+  fareMxn = null,
+  submitting = false,
+  onSubmit,
+  onClose,
+  onBlockPassenger
+}: {
+  open: boolean;
+  rideKey?: string | null;
+  targetRole: "driver" | "passenger";
+  personName: string;
+  personPhotoUrl?: string | null;
+  personRatingAverage?: number | null;
+  personRatingCount?: number | null;
+  fareMxn?: number | null;
+  submitting?: boolean;
+  onSubmit: (stars: number, comment: string) => void | Promise<void>;
+  onClose: () => void;
+  onBlockPassenger?: () => void;
+}) {
+  const [selectedStars, setSelectedStars] = useState(0);
+  const [comment, setComment] = useState("");
+  const [animWave, setAnimWave] = useState(0);
+
+  useEffect(() => {
+    setSelectedStars(0);
+    setComment("");
+  }, [open, rideKey]);
+
+  if (!open) return null;
+
+  const activePalette = selectedStars >= 1 && selectedStars <= 5 ? SURVEY_PALETTE[selectedStars] : null;
+  const avgNum = Number(personRatingAverage || 0);
+  const countNum = Number(personRatingCount || 0);
+  const roleLabel = targetRole === "driver" ? "Conductor" : "Pasajero";
+
+  const handleStarClick = (star: number) => {
+    if (selectedStars === star) {
+      setSelectedStars(0);
+      return;
+    }
+    setSelectedStars(star);
+    setAnimWave((w) => w + 1);
+  };
+
+  return (
+    <div
+      className="surveyBackdrop"
+      role="dialog"
+      aria-modal="true"
+      aria-label="Encuesta de satisfacción"
+      onClick={(e) => {
+        if (e.target === e.currentTarget) onClose();
+      }}
+    >
+      <div className="surveyWindow" onClick={(e) => e.stopPropagation()}>
+        <button
+          type="button"
+          className="surveyCloseX"
+          aria-label="Cerrar encuesta"
+          onClick={onClose}
+        >
+          ✕
+        </button>
+
+        <div style={{ display: "flex", alignItems: "center", gap: 8, paddingRight: 38 }}>
+          <h3 style={{ margin: 0, fontSize: 18, fontWeight: 900, color: "#0f172a" }}>
+            Encuesta de satisfacción
+          </h3>
+          <span
+            style={{
+              fontSize: 11,
+              fontWeight: 800,
+              color: "#475569",
+              background: "#f1f5f9",
+              border: "1px solid #e2e8f0",
+              borderRadius: 999,
+              padding: "2px 8px"
+            }}
+          >
+            Opcional
+          </span>
+        </div>
+
+        <div style={{ display: "flex", alignItems: "center", gap: 12, marginTop: 14 }}>
+          <Avatar name={personName} photoUrl={personPhotoUrl} size={48} />
+          <div style={{ flex: 1, minWidth: 0 }}>
+            <div style={{ fontSize: 15, fontWeight: 800, color: "#0f172a", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+              {personName}
+            </div>
+            <div style={{ fontSize: 12.5, color: "#64748b", marginTop: 2 }}>
+              {roleLabel} · {avgNum > 0 ? avgNum.toFixed(1) + " ★ (" + countNum + ")" : "Sin calificaciones aún"}
+            </div>
+          </div>
+          {fareMxn != null && Number.isFinite(Number(fareMxn)) && (
+            <div
+              style={{
+                fontSize: 13,
+                fontWeight: 900,
+                color: "#0f172a",
+                background: "#f8fafc",
+                border: "1px solid #e2e8f0",
+                borderRadius: 10,
+                padding: "6px 9px",
+                whiteSpace: "nowrap"
+              }}
+            >
+              {"$" + Number(fareMxn).toFixed(2)}
+            </div>
+          )}
+        </div>
+
+        <div className="surveyStarsRow" role="radiogroup" aria-label="Calificación con estrellas">
+          {[1, 2, 3, 4, 5].map((star) => {
+            const lit = selectedStars > 0 && star <= selectedStars && !!activePalette;
+            return (
+              <button
+                key={lit ? "star-" + star + "-" + animWave : "star-" + star}
+                type="button"
+                role="radio"
+                aria-checked={selectedStars === star}
+                aria-label={"Calificar con " + star + " estrellas"}
+                className={"surveyStarBtn" + (lit ? " popAnim" : "")}
+                style={
+                  lit && activePalette
+                    ? {
+                        color: activePalette.color,
+                        borderColor: activePalette.border,
+                        background: activePalette.bg,
+                        boxShadow: "0 6px 14px " + activePalette.color + "33"
+                      }
+                    : undefined
+                }
+                onClick={() => handleStarClick(star)}
+              >
+                <span
+                  className="surveyStarGlyph"
+                  style={lit ? { animationDelay: (star - 1) * 32 + "ms" } : undefined}
+                >
+                  ★
+                </span>
+              </button>
+            );
+          })}
+        </div>
+
+        <div
+          key={activePalette ? "pill-" + selectedStars + "-" + animWave : "pill-none"}
+          className="surveyMoodPill"
+          style={
+            activePalette
+              ? {
+                  background: activePalette.bg,
+                  border: "1px solid " + activePalette.border,
+                  color: activePalette.text
+                }
+              : {
+                  background: "#f8fafc",
+                  border: "1px solid #e2e8f0",
+                  color: "#64748b"
+                }
+          }
+        >
+          {activePalette ? activePalette.label : "Toca una estrella si deseas calificar (opcional)"}
+        </div>
+
+        <div className="field" style={{ marginTop: 12 }}>
+          <label style={{ fontSize: 12, fontWeight: 700, color: "#475569" }}>
+            Comentario (opcional)
+          </label>
+          <textarea
+            rows={3}
+            value={comment}
+            onChange={(e) => setComment(e.target.value)}
+            placeholder="Comparte algún detalle sobre tu experiencia…"
+          />
+        </div>
+
+        <div style={{ display: "flex", gap: 8, marginTop: 12 }}>
+          <button
+            type="button"
+            className="ghostBtn"
+            style={{ flex: 1, height: 42 }}
+            onClick={onClose}
+          >
+            Cerrar ventana
+          </button>
+          {selectedStars >= 1 && selectedStars <= 5 && activePalette && (
+            <button
+              type="button"
+              className="btnPrimary"
+              disabled={submitting}
+              style={{
+                flex: 1,
+                height: 42,
+                background: activePalette.color,
+                borderColor: activePalette.border,
+                color: "#ffffff"
+              }}
+              onClick={() => void onSubmit(selectedStars, comment.trim())}
+            >
+              {submitting ? "Enviando…" : "Enviar " + selectedStars + " ★"}
+            </button>
+          )}
+        </div>
+
+        {onBlockPassenger && (
+          <button
+            type="button"
+            className="ghostBtn"
+            style={{
+              width: "100%",
+              marginTop: 8,
+              height: 38,
+              color: "#b91c1c",
+              borderColor: "#fecaca",
+              background: "#fef2f2",
+              fontSize: 12.5,
+              fontWeight: 700
+            }}
+            onClick={onBlockPassenger}
+          >
+            Reportar / Bloquear pasajero
+          </button>
+        )}
       </div>
     </div>
   );
