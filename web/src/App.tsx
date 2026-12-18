@@ -869,7 +869,7 @@ export function App() {
         </div>
 
         {headerUser && (
-          <div style={{ display: "flex", gap: 6, alignItems: "center" }}>
+          <div style={{ display: "flex", gap: 6, alignItems: "center", flexWrap: "wrap", justifyContent: "flex-end", maxWidth: "100%" }}>
             {canQuickSwitchRole && (
               <button
                 type="button"
@@ -903,7 +903,7 @@ export function App() {
                 Ocultar
               </button>
             )}
-            <button type="button" className="ghostBtn" onClick={handleLogout}>
+            <button type="button" className="ghostBtn" style={{ padding: "6px 9px", fontSize: 11.5, whiteSpace: "nowrap" }} onClick={handleLogout}>
               Cerrar sesión
             </button>
           </div>
