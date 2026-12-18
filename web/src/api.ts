@@ -934,6 +934,12 @@ export const api = {
       { method: "POST", body: JSON.stringify({ stars, comment }) }
     ),
 
+  dismissRideRating: (id: string) =>
+    request<{ ok: boolean; dismissed: boolean }>(
+      `/rides/${id}/ratings/dismiss`,
+      { method: "POST", body: "{}" }
+    ),
+
   getRideRatingStatus: (id: string) =>
     request<{
       completed: boolean;
