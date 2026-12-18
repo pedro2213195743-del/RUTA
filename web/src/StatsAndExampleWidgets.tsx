@@ -1028,17 +1028,11 @@ export function SatisfactionSurveyModal({
           {activePalette ? activePalette.label : "Toca una estrella si deseas calificar (opcional)"}
         </div>
 
-        <div className="field" style={{ marginTop: 12 }}>
-          <label style={{ fontSize: 12, fontWeight: 700, color: "#475569" }}>
-            Comentario (opcional)
-          </label>
-          <textarea
-            rows={3}
-            value={comment}
-            onChange={(e) => setComment(e.target.value)}
-            placeholder="Comparte algún detalle sobre tu experiencia…"
-          />
-        </div>
+     <div className="surveyCommentCard" style={activePalette ? { borderColor: activePalette.border + "80" } : undefined}>
+         <div className="surveyCommentHeader"><span className="surveyCommentTitle"><span aria-hidden="true">{"\u270D\uFE0F"}</span><span>Nota o comentario</span><span style={{ fontSize: 10, fontWeight: 700, color: "#64748b", background: "#f1f5f9", borderRadius: 999, padding: "2px 7px", textTransform: "none", letterSpacing: 0 }}>Opcional</span></span><span className="surveyCommentCounter">{comment.length} / 500</span></div>
+         <div className="surveyQuickChips">{(targetRole === "driver" ? ["Unidad limpia", "Manejo seguro", "Muy puntual", "Trato amable"] : ["Trato respetuoso", "Puntual al abordar", "Ubicación exacta", "Excelente pasajero"]).map((chip) => { const parts = comment.split(",").map((s) => s.trim()).filter(Boolean); const isActive = parts.some((p) => p.toLowerCase() === chip.toLowerCase()); return (<button key={chip} type="button" className={"surveyChipBtn" + (isActive ? " active" : "")} onClick={() => { if (isActive) { setComment(parts.filter((p) => p.toLowerCase() !== chip.toLowerCase()).join(", ")); } else { const next = parts.length > 0 ? parts.join(", ") + ", " + chip : chip; setComment(next.slice(0, 500)); } }}>{chip}</button>); })}</div>
+         <textarea className="surveyTextarea" rows={3} maxLength={500} value={comment} onChange={(e) => setComment(e.target.value.slice(0, 500))} placeholder={targetRole === "driver" ? "Cuéntanos brevemente sobre la atención, limpieza o conducción…" : "Cuéntanos brevemente sobre la puntualidad y el trato del pasajero…"} />
+       </div>
 
         <div style={{ display: "flex", gap: 8, marginTop: 12 }}>
           <button
