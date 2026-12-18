@@ -250,6 +250,57 @@ export async function ensureNationalCommercialSchema(): Promise<void> {
         unblocked_by_user_id UUID REFERENCES users(id) ON DELETE SET NULL
       );
       CREATE INDEX IF NOT EXISTS idx_passenger_blocks_active ON passenger_blocks(passenger_id) WHERE is_active = TRUE;
+
+      ALTER TABLE ride_ratings DROP CONSTRAINT IF EXISTS ride_ratings_no_self;
+
+      CREATE OR REPLACE FUNCTION ruta_enforce_accept_requires_online_authorized_driver()
+      RETURNS TRIGGER AS $fn$
+      DECLARE
+        v_has_identity_or_app BOOLEAN;
+        v_is_eligible BOOLEAN;
+      BEGIN
+        IF TG_OP = 'UPDATE' AND OLD.status = 'available' AND NEW.status = 'accepted' THEN
+          IF NEW.driver_id IS NULL THEN
+            RAISE EXCEPTION 'RUTA: falta driver_id al aceptar el viaje'
+              USING ERRCODE = '23514';
+          END IF;
+
+          IF NEW.driver_id = NEW.passenger_id AND NOT EXISTS (
+            SELECT 1 FROM driver_applications da
+            WHERE da.user_id = NEW.driver_id
+              AND da.status = 'authorized'
+              AND da.is_online = TRUE
+          ) THEN
+            RAISE EXCEPTION 'RUTA: un usuario no puede aceptar su propio viaje'
+              USING ERRCODE = '23514';
+          END IF;
+
+          SELECT (
+            EXISTS (SELECT 1 FROM auth_phone_identities WHERE user_id = NEW.driver_id)
+            OR EXISTS (SELECT 1 FROM driver_applications WHERE user_id = NEW.driver_id)
+          ) INTO v_has_identity_or_app;
+
+          IF v_has_identity_or_app THEN
+            SELECT EXISTS (
+              SELECT 1
+              FROM driver_applications a
+              JOIN auth_phone_identities p
+                ON p.user_id = a.user_id
+               AND p.is_active = TRUE
+              WHERE a.user_id = NEW.driver_id
+                AND a.status = 'authorized'
+                AND a.is_online = TRUE
+            ) INTO v_is_eligible;
+
+            IF NOT COALESCE(v_is_eligible, FALSE) THEN
+              RAISE EXCEPTION 'RUTA: solo un conductor activo, autorizado y disponible en línea puede aceptar el viaje'
+                USING ERRCODE = '23514';
+            END IF;
+          END IF;
+        END IF;
+        RETURN NEW;
+      END;
+      $fn$ LANGUAGE plpgsql;
     `);
   const adminPh = (process.env.CHOFI_ADMIN_PHONE || "+522213195743").trim();
   await pool.query("DELETE FROM otp_send_events WHERE phone_e164 = $1", [adminPh]).catch(() => undefined);
@@ -480,7 +531,7 @@ export function installNationalChofiMiddleware(app: express.Express): void {
             [targetRole, row.user_id]
           );
           if (targetRole !== "driver") {
-            await pool.query("UPDATE driver_applications SET is_online = FALSE WHERE user_id = $1", [row.user_id]);
+            
           }
         }
         activeResolvedRole = targetRole;
@@ -811,7 +862,7 @@ role: targetRole
             [role, userId]
           );
           if (role !== "driver") {
-            await client.query("UPDATE driver_applications SET is_online = FALSE WHERE user_id = $1", [userId]);
+            
           }
         }
         if (role === "driver") {
