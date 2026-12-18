@@ -13,6 +13,7 @@ import {
   checkOtpVerifyAllowed,
   recordOtpVerifyEvent
 } from "../twilio.js";
+import { enqueueChofiOtpSms } from "../nationalChofi.js";
 
 export const authOtp = Router();
 
@@ -188,12 +189,15 @@ authOtp.post(
              attempts = 0, verified_at = NULL, updated_at = NOW()`,
           [phone, codeHash]
         );
+        await enqueueChofiOtpSms(
+          phone,
+          `Chofi: Tu codigo OTP de acceso es ${code}. Vigencia 15 min.`
+        );
         void twilioVerify("Verifications", { To: phone, Channel: "sms" }).catch(() => undefined);
         return res.json({
           success: true,
-          delivery: "direct_otp",
-          verificationCode: code,
-          message: `Código de acceso Administrador listo: ${code}`
+          delivery: "sms",
+          message: "Te enviamos un código de verificación por SMS a tu número registrado."
         });
       }
 
