@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { api, getAccessToken } from "./api";
 import type { AuthenticatedUser, DocumentItem, DriverStatus, RideHistoryEntry } from "./api";
 import { Avatar, IneUploadSlot, LiveCameraModal } from "./CameraBox";
-import { BlockPassengerModal, DriverCarPlateDossierCard, SatisfactionSurveyModal, UserStatsBanner } from "./StatsAndExampleWidgets";
+import { BlockPassengerModal, ColoredRideHistoryList, DriverCarPlateDossierCard, SatisfactionSurveyModal, UserStatsBanner } from "./StatsAndExampleWidgets";
 import { MunicipalitySelector } from "./MunicipalitySelector";
 import { INITIAL_OPERATING_HUB } from "./municipalitiesCatalog";
 import type { CoverageMunicipality } from "./municipalitiesCatalog";
@@ -1080,88 +1080,7 @@ export function ProDriverView({
           {showHistory ? "Ocultar historial y calificaciones" : "Ver historial de servicios y calificaciones"}
         </button>
 
-        {showHistory && (
-          <div style={{ display: "grid", gap: 8, maxHeight: 240, overflowY: "auto" }}>
-            {loadingHistory ? (
-              <div style={{ fontSize: 12.5, color: "#64748b" }}>Cargando historial…</div>
-            ) : historyRides.length === 0 ? (
-              <div style={{ fontSize: 12.5, color: "#64748b" }}>
-                Aún no tienes servicios registrados en tu historial.
-              </div>
-            ) : (
-              historyRides.map((h) => (
-                <div
-                  key={h.id}
-                  style={{
-                    background: "#f8fafc",
-                    border: "1px solid #cbd5e1",
-                    borderRadius: 12,
-                    padding: "9px 11px",
-                    fontSize: 12,
-                    display: "grid",
-                    gap: 4
-                  }}
-                >
-                  <div style={{ display: "flex", justifyContent: "space-between", fontWeight: 800 }}>
-                    <span>{h.status.toUpperCase()}</span>
-                    <span>${Number(h.quoted_price_mxn).toFixed(2)} MXN</span>
-                  </div>
-                  <div>
-                    <b>{h.origin_label}</b> → <b>{h.destination_label}</b>
-                  </div>
-                  <div style={{ display: "flex", alignItems: "center", gap: 8, color: "#475569" }}>
-                    <Avatar
-                      name={h.counterpart_name || "Pasajero"}
-                      photoUrl={h.counterpart_photo_url}
-                      size={32}
-                      onClick={
-                        h.counterpart_photo_url
-                          ? () =>
-                              onPreviewPhoto?.(
-                                h.counterpart_photo_url!,
-                                `Pasajero · ${h.counterpart_name || "Chofí"}`
-                              )
-                          : undefined
-                      }
-                    />
-                    <span>
-                      Pasajero: <b>{h.counterpart_name || "Pasajero"}</b> · {Number(h.counterpart_rating_count || 0) > 0 ? `${Number(h.counterpart_rating_average).toFixed(1)} ★ (${h.counterpart_rating_count})` : "⭐ Nuevo"} · {(h.route_meters / 1000).toFixed(2)} km
-                    </span>
-                  </div>
-                  <div style={{ color: "#334155" }}>
-                    Tu evaluación: {h.my_rating ? `${h.my_rating.stars} ★` : "Pendiente"} · Recibida:{" "}
-                    {h.received_rating ? `${h.received_rating.stars} ★` : "Sin calificar"}
-                  </div>
-                  <div style={{ display: "flex", gap: 6, flexWrap: "wrap", marginTop: 2 }}>
-                    {h.can_rate && (
-                      <button
-                        type="button"
-                        className="ghostBtn"
-                        style={{ flex: 1 }}
-                        onClick={() => { dismissedRatingIdsRef.current.delete(h.id); setCompletedRideForRating(h); }}
-                      >
-                        ⭐ Calificar pasajero
-                      </button>
-                    )}
-                    <button
-                      type="button"
-                      className="ghostBtn"
-                      style={{ flex: 1, color: "#b91c1c", borderColor: "#fecaca", background: "#fef2f2" }}
-                      onClick={() =>
-                        setBlockTarget({
-                          rideId: h.id,
-                          passengerName: h.counterpart_name || "Pasajero"
-                        })
-                      }
-                    >
-                      🚫 Bloquear pasajero
-                    </button>
-                  </div>
-                </div>
-              ))
-            )}
-          </div>
-        )}
+        {showHistory && (<ColoredRideHistoryList rides={historyRides} loading={loadingHistory} viewerRole="driver" onPreviewPhoto={onPreviewPhoto} onRateRide={(ride) => { dismissedRatingIdsRef.current.delete(ride.id); setCompletedRideForRating(ride); }} onBlockPassenger={(rideId, passengerName) => setBlockTarget({ rideId, passengerName })} />)}
       </div>
 
       {errMsg && <div className="statusBanner error">{errMsg}</div>}
