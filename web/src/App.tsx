@@ -92,7 +92,57 @@ export function App() {
   useEffect(() => {
     mapPickTargetRef.current = mapPickTarget;
   }, [mapPickTarget]);
-
+  useEffect(() => {
+    let wakeLock: any = null;
+    let active = true;
+    const requestWakeLock = async () => {
+      try {
+        if (!active || document.visibilityState !== "visible") return;
+        if (wakeLock && !wakeLock.released) return;
+        const nav = navigator as any;
+        if (!nav?.wakeLock?.request) return;
+        const sentinel = await nav.wakeLock.request("screen");
+        if (!active) {
+          try {
+            await sentinel?.release?.();
+          } catch {
+            // Silent catch
+          }
+          return;
+        }
+        wakeLock = sentinel;
+        wakeLock.addEventListener?.("release", () => {
+          if (wakeLock === sentinel) wakeLock = null;
+        });
+      } catch {
+        // Silent catch
+      }
+    };
+    const onWake = () => {
+      if (document.visibilityState === "visible") void requestWakeLock();
+    };
+    void requestWakeLock();
+    document.addEventListener("visibilitychange", onWake);
+    window.addEventListener("focus", onWake);
+    window.addEventListener("pointerdown", onWake, { passive: true });
+    window.addEventListener("touchstart", onWake, { passive: true });
+    return () => {
+      active = false;
+      document.removeEventListener("visibilitychange", onWake);
+      window.removeEventListener("focus", onWake);
+      window.removeEventListener("pointerdown", onWake);
+      window.removeEventListener("touchstart", onWake);
+      try {
+        if (wakeLock && !wakeLock.released) {
+          void wakeLock.release();
+        }
+      } catch {
+        // Silent catch
+      }
+      wakeLock = null;
+    };
+  }, []);
+  
   const showToast = (ic: string, t: string, b: string) => {
     setToast({ ic, t, b });
     if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
