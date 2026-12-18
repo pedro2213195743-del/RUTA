@@ -790,7 +790,7 @@ export function ProDriverView({
             </div>
             <div>
               <b>Distancia carretera:</b> {((activeRide.route_meters || 0) / 1000).toFixed(3)} km (
-              {activeRide.route_meters} m) · <b>{activeRide.passenger_count || 1}</b> pasajero(s)
+              {activeRide.route_meters} m)
             </div>
           </div>
 
@@ -1002,7 +1002,7 @@ export function ProDriverView({
                       {r.passenger_name || "Pasajero Chofí"}
                     </div>
                     <div style={{ fontSize: 11.5, fontWeight: 800, color: "#059669" }}>
-                      {((r.route_meters || 0) / 1000).toFixed(2)} km · {r.passenger_count || 1} pasajero(s)
+                      {((r.route_meters || 0) / 1000).toFixed(2)} km
                       {Number(r.passenger_rating_count || 0) > 0
                         ? ` · ${Number(r.passenger_rating_average).toFixed(1)} ★`
                         : ""}
