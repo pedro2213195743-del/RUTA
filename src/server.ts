@@ -66,7 +66,7 @@ async function runScheduledHousekeeping() {
   }
 }
 
-const server = app.listen(env.PORT, () => {
+const server = app.listen(Number(env.PORT), "0.0.0.0", () => {
   logger.info("server_started", {
     port: env.PORT,
     nodeEnv: env.NODE_ENV,
