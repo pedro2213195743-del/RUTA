@@ -28,6 +28,18 @@ export function AdminPanel({ onOpenSecurePreview, onToast }: Props) {
   const [summary, setSummary] = useState<any | null>(null);
   const [sysHealth, setSysHealth] = useState<any | null>(null);
 
+  const [smsCfg, setSmsCfg] = useState<any | null>(null);
+  const [smsProvider, setSmsProvider] = useState<"textbee" | "smsmasivos" | "twilio">("textbee");
+  const [textbeeCred, setTextbeeCred] = useState("");
+  const [textbeeDeviceId, setTextbeeDeviceId] = useState("");
+  const [smsmasivosCred, setSmsmasivosCred] = useState("");
+  const [twilioSid, setTwilioSid] = useState("");
+  const [twilioCred, setTwilioCred] = useState("");
+  const [twilioVerifySid, setTwilioVerifySid] = useState("");
+  const [twilioFromNumber, setTwilioFromNumber] = useState("");
+  const [smsTestPhone, setSmsTestPhone] = useState("");
+  const [smsBusy, setSmsBusy] = useState(false);
+
   const [applications, setApplications] = useState<Application[]>([]);
   const [statusFilter, setStatusFilter] = useState<string>("");
   const [selectedApp, setSelectedApp] = useState<ApplicationDetail | null>(null);
@@ -55,14 +67,76 @@ export function AdminPanel({ onOpenSecurePreview, onToast }: Props) {
   const loadSummary = async () => {
     setErrMsg("");
     try {
-      const [sum, health] = await Promise.all([
+      const [sum, health, sms] = await Promise.all([
         api.adminDashboardSummary(),
-        api.adminSystemHealth().catch(() => null)
+        api.adminSystemHealth().catch(() => null),
+        api.adminGetSmsProvider().catch(() => null)
       ]);
       setSummary(sum);
       setSysHealth(health);
+      if (sms) {
+        setSmsCfg(sms);
+        if (sms.activeProvider === "textbee" || sms.activeProvider === "smsmasivos" || sms.activeProvider === "twilio") {
+          setSmsProvider(sms.activeProvider);
+        }
+        if (sms.textbeeDeviceId) setTextbeeDeviceId(sms.textbeeDeviceId);
+        if (sms.twilioFromNumber) setTwilioFromNumber(sms.twilioFromNumber);
+      }
     } catch (err: any) {
       setErrMsg(err?.message || "No se pudo cargar el resumen operativo.");
+    }
+  };
+
+  const saveSmsProvider = async () => {
+    setSmsBusy(true);
+    setErrMsg("");
+    try {
+      const payload: Record<string, any> = { activeProvider: smsProvider };
+      if (smsProvider === "textbee") {
+        if (textbeeCred.trim()) payload.textbeeCred = textbeeCred.trim();
+        if (textbeeDeviceId.trim()) payload.textbeeDeviceId = textbeeDeviceId.trim();
+      } else if (smsProvider === "smsmasivos") {
+        if (smsmasivosCred.trim()) payload.smsmasivosCred = smsmasivosCred.trim();
+      } else if (smsProvider === "twilio") {
+        if (twilioSid.trim()) payload.twilioSid = twilioSid.trim();
+        if (twilioCred.trim()) payload.twilioCred = twilioCred.trim();
+        if (twilioVerifySid.trim()) payload.twilioVerifySid = twilioVerifySid.trim();
+        if (twilioFromNumber.trim()) payload.twilioFromNumber = twilioFromNumber.trim();
+      }
+      await api.adminSaveSmsProvider(payload);
+      const refreshed = await api.adminGetSmsProvider().catch(() => null);
+      if (refreshed) {
+        setSmsCfg(refreshed);
+        if (refreshed.activeProvider === "textbee" || refreshed.activeProvider === "smsmasivos" || refreshed.activeProvider === "twilio") {
+          setSmsProvider(refreshed.activeProvider);
+        }
+      }
+      setTextbeeCred("");
+      setSmsmasivosCred("");
+      setTwilioCred("");
+      onToast("✅", "Proveedor SMS guardado", "Se activó " + smsProvider + " para el envío de códigos OTP.");
+    } catch (err: any) {
+      setErrMsg(err?.message || "No se pudo guardar la configuración SMS.");
+    } finally {
+      setSmsBusy(false);
+    }
+  };
+
+  const testSmsProvider = async () => {
+    const cleanPhone = smsTestPhone.replace(/\D/g, "").slice(-10);
+    if (cleanPhone.length !== 10) {
+      setErrMsg("Ingresa un número celular válido de 10 dígitos para probar SMS.");
+      return;
+    }
+    setSmsBusy(true);
+    setErrMsg("");
+    try {
+      await api.adminTestSmsProvider(cleanPhone);
+      onToast("📲", "SMS OTP enviado", "Se envió un código OTP real de prueba al " + cleanPhone + ".");
+    } catch (err: any) {
+      setErrMsg(err?.message || "No se pudo enviar el SMS de prueba.");
+    } finally {
+      setSmsBusy(false);
     }
   };
 
@@ -391,6 +465,118 @@ export function AdminPanel({ onOpenSecurePreview, onToast }: Props) {
               </div>
             </div>
           )}
+
+          <div style={{ padding: 14, borderRadius: 14, background: "linear-gradient(135deg, rgba(16,185,129,0.14), rgba(5,150,105,0.08))", border: "1.5px solid #10b981", fontSize: 12.5, display: "grid", gap: 10 }}>
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 6 }}>
+              <span className="fieldLabel" style={{ marginBottom: 0, color: "#065f46" }}>📲 Proveedor SMS OTP (Sin Modo Trial)</span>
+              <span style={{ fontSize: 11, fontWeight: 700, padding: "3px 8px", borderRadius: 999, background: smsCfg?.textbeeConfigured || smsCfg?.smsmasivosConfigured || smsCfg?.customTwilioConfigured || smsCfg?.envTwilioConfigured ? "#d1fae5" : "#fef3c7", color: smsCfg?.textbeeConfigured || smsCfg?.smsmasivosConfigured || smsCfg?.customTwilioConfigured || smsCfg?.envTwilioConfigured ? "#065f46" : "#92400e" }}>
+                {smsCfg?.textbeeConfigured ? "TextBee Gratis conectado" : smsCfg?.smsmasivosConfigured ? "SMS Masivos conectado" : smsCfg?.customTwilioConfigured || smsCfg?.envTwilioConfigured ? "Twilio conectado" : "Sin proveedor conectado"}
+              </span>
+            </div>
+            {smsCfg && (
+              <div style={{ fontSize: 11.5, color: "#065f46" }}>
+                Activo: <b>{smsCfg.activeProvider || "—"}</b> · TextBee Gratis: <b>{smsCfg.textbeeConfigured ? "Conectado" : "Pendiente"}</b> · SMS Masivos: <b>{smsCfg.smsmasivosConfigured ? "Conectado" : "Pendiente"}</b> · Twilio: <b>{smsCfg.customTwilioConfigured || smsCfg.envTwilioConfigured ? "Conectado" : "Pendiente"}</b>
+              </div>
+            )}
+            <select className="miniInput" value={smsProvider} onChange={(e) => setSmsProvider(e.target.value as "textbee" | "smsmasivos" | "twilio")}>
+              <option value="textbee">🐝 TextBee Gratis (Sin tarjeta · Sin modo Trial · Usa tu SIM Android)</option>
+              <option value="smsmasivos">🇲🇽 SMS Masivos México (Nube directa Telcel / AT&amp;T / Movistar)</option>
+              <option value="twilio">☁️ Twilio SMS / Verify (Cuenta completa sin Trial)</option>
+            </select>
+            {smsProvider === "textbee" && (
+              <div style={{ display: "grid", gap: 8 }}>
+                <div style={{ fontSize: 12, color: "#064e3b", lineHeight: 1.4 }}>
+                  <b>2 pasos rápidos:</b> 1) Instala la app TextBee en un Android con tu SIM. 2) Copia tu llave y opcionalmente el Device ID desde el panel de TextBee.
+                </div>
+                <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+                  <a href="https://textbee.dev/download" target="_blank" rel="noopener noreferrer" className="btnSecondary" style={{ textDecoration: "none", display: "inline-flex", alignItems: "center" }}>1. Descargar App TextBee</a>
+                  <a href="https://app.textbee.dev/dashboard" target="_blank" rel="noopener noreferrer" className="btnSecondary" style={{ textDecoration: "none", display: "inline-flex", alignItems: "center" }}>2. Abrir Panel / Llave</a>
+                </div>
+                <input type="text" className="miniInput" placeholder="Pega aquí tu llave de TextBee" value={textbeeCred} onChange={(e) => setTextbeeCred(e.target.value)} />
+                <input type="text" className="miniInput" placeholder="Device ID opcional" value={textbeeDeviceId} onChange={(e) => setTextbeeDeviceId(e.target.value)} />
+              </div>
+            )}
+            {smsProvider === "smsmasivos" && (
+              <div style={{ display: "grid", gap: 8 }}>
+                <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+                  <a href="https://www.smsmasivos.com.mx/api-sms" target="_blank" rel="noopener noreferrer" className="btnSecondary" style={{ textDecoration: "none", display: "inline-flex", alignItems: "center" }}>Abrir API SMS Masivos México</a>
+                </div>
+                <input type="text" className="miniInput" placeholder="Pega aquí tu llave de SMS Masivos" value={smsmasivosCred} onChange={(e) => setSmsmasivosCred(e.target.value)} />
+              </div>
+            )}
+            {smsProvider === "twilio" && (
+              <div style={{ display: "grid", gap: 8 }}>
+                <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+                  <a href="https://console.twilio.com/us1/billing/manage-billing/upgrade" target="_blank" rel="noopener noreferrer" className="btnSecondary" style={{ textDecoration: "none", display: "inline-flex", alignItems: "center" }}>Quitar modo Trial en Twilio Console</a>
+                </div>
+                <input type="text" className="miniInput" placeholder="Account SID de Twilio (opcional)" value={twilioSid} onChange={(e) => setTwilioSid(e.target.value)} />
+                <input type="text" className="miniInput" placeholder="Auth Token / llave de Twilio (opcional)" value={twilioCred} onChange={(e) => setTwilioCred(e.target.value)} />
+                <input type="text" className="miniInput" placeholder="Verify Service SID (opcional)" value={twilioVerifySid} onChange={(e) => setTwilioVerifySid(e.target.value)} />
+                <input type="text" className="miniInput" placeholder="Número Twilio From (ej. +52..., opcional)" value={twilioFromNumber} onChange={(e) => setTwilioFromNumber(e.target.value)} />
+              </div>
+            )}
+            <button type="button" className="btnPrimary" disabled={smsBusy} onClick={() => void saveSmsProvider()} style={{ background: "#059669", borderColor: "#047857" }}>💾 Guardar y activar proveedor SMS</button>
+            <div style={{ display: "flex", gap: 8, alignItems: "center", paddingTop: 4, borderTop: "1px solid rgba(16,185,129,0.3)" }}>
+              <input type="tel" className="miniInput" style={{ flex: 1 }} placeholder="Celular de prueba de 10 dígitos" value={smsTestPhone} onChange={(e) => setSmsTestPhone(e.target.value)} />
+              <button type="button" className="btnSecondary" disabled={smsBusy} onClick={() => void testSmsProvider()} style={{ whiteSpace: "nowrap" }}>Probar SMS</button>
+            </div>
+          </div>
+
+          <div style={{ padding: 14, borderRadius: 14, background: "linear-gradient(135deg, rgba(16,185,129,0.14), rgba(5,150,105,0.08))", border: "1.5px solid #10b981", fontSize: 12.5, display: "grid", gap: 10 }}>
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 6 }}>
+              <span className="fieldLabel" style={{ marginBottom: 0, color: "#065f46" }}>📲 Proveedor SMS OTP (Sin Modo Trial)</span>
+              <span style={{ fontSize: 11, fontWeight: 700, padding: "3px 8px", borderRadius: 999, background: smsCfg?.textbeeConfigured || smsCfg?.smsmasivosConfigured || smsCfg?.customTwilioConfigured || smsCfg?.envTwilioConfigured ? "#d1fae5" : "#fef3c7", color: smsCfg?.textbeeConfigured || smsCfg?.smsmasivosConfigured || smsCfg?.customTwilioConfigured || smsCfg?.envTwilioConfigured ? "#065f46" : "#92400e" }}>
+                {smsCfg?.textbeeConfigured ? "TextBee Gratis conectado" : smsCfg?.smsmasivosConfigured ? "SMS Masivos conectado" : smsCfg?.customTwilioConfigured || smsCfg?.envTwilioConfigured ? "Twilio conectado" : "Sin proveedor conectado"}
+              </span>
+            </div>
+            {smsCfg && (
+              <div style={{ fontSize: 11.5, color: "#065f46" }}>
+                Activo: <b>{smsCfg.activeProvider || "—"}</b> · TextBee Gratis: <b>{smsCfg.textbeeConfigured ? "Conectado" : "Pendiente"}</b> · SMS Masivos: <b>{smsCfg.smsmasivosConfigured ? "Conectado" : "Pendiente"}</b> · Twilio: <b>{smsCfg.customTwilioConfigured || smsCfg.envTwilioConfigured ? "Conectado" : "Pendiente"}</b>
+              </div>
+            )}
+            <select className="miniInput" value={smsProvider} onChange={(e) => setSmsProvider(e.target.value as "textbee" | "smsmasivos" | "twilio")}>
+              <option value="textbee">🐝 TextBee Gratis (Sin tarjeta · Sin modo Trial · Usa tu SIM Android)</option>
+              <option value="smsmasivos">🇲🇽 SMS Masivos México (Nube directa Telcel / AT&amp;T / Movistar)</option>
+              <option value="twilio">☁️ Twilio SMS / Verify (Cuenta completa sin Trial)</option>
+            </select>
+            {smsProvider === "textbee" && (
+              <div style={{ display: "grid", gap: 8 }}>
+                <div style={{ fontSize: 12, color: "#064e3b", lineHeight: 1.4 }}>
+                  <b>2 pasos rápidos:</b> 1) Instala la app TextBee en un Android con tu SIM. 2) Copia tu llave y opcionalmente el Device ID desde el panel de TextBee.
+                </div>
+                <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+                  <a href="https://textbee.dev/download" target="_blank" rel="noopener noreferrer" className="btnSecondary" style={{ textDecoration: "none", display: "inline-flex", alignItems: "center" }}>1. Descargar App TextBee</a>
+                  <a href="https://app.textbee.dev/dashboard" target="_blank" rel="noopener noreferrer" className="btnSecondary" style={{ textDecoration: "none", display: "inline-flex", alignItems: "center" }}>2. Abrir Panel / Llave</a>
+                </div>
+                <input type="text" className="miniInput" placeholder="Pega aquí tu llave de TextBee" value={textbeeCred} onChange={(e) => setTextbeeCred(e.target.value)} />
+                <input type="text" className="miniInput" placeholder="Device ID opcional" value={textbeeDeviceId} onChange={(e) => setTextbeeDeviceId(e.target.value)} />
+              </div>
+            )}
+            {smsProvider === "smsmasivos" && (
+              <div style={{ display: "grid", gap: 8 }}>
+                <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+                  <a href="https://www.smsmasivos.com.mx/api-sms" target="_blank" rel="noopener noreferrer" className="btnSecondary" style={{ textDecoration: "none", display: "inline-flex", alignItems: "center" }}>Abrir API SMS Masivos México</a>
+                </div>
+                <input type="text" className="miniInput" placeholder="Pega aquí tu llave de SMS Masivos" value={smsmasivosCred} onChange={(e) => setSmsmasivosCred(e.target.value)} />
+              </div>
+            )}
+            {smsProvider === "twilio" && (
+              <div style={{ display: "grid", gap: 8 }}>
+                <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+                  <a href="https://console.twilio.com/us1/billing/manage-billing/upgrade" target="_blank" rel="noopener noreferrer" className="btnSecondary" style={{ textDecoration: "none", display: "inline-flex", alignItems: "center" }}>Quitar modo Trial en Twilio Console</a>
+                </div>
+                <input type="text" className="miniInput" placeholder="Account SID de Twilio (opcional)" value={twilioSid} onChange={(e) => setTwilioSid(e.target.value)} />
+                <input type="text" className="miniInput" placeholder="Auth Token / llave de Twilio (opcional)" value={twilioCred} onChange={(e) => setTwilioCred(e.target.value)} />
+                <input type="text" className="miniInput" placeholder="Verify Service SID (opcional)" value={twilioVerifySid} onChange={(e) => setTwilioVerifySid(e.target.value)} />
+                <input type="text" className="miniInput" placeholder="Número Twilio From (ej. +52..., opcional)" value={twilioFromNumber} onChange={(e) => setTwilioFromNumber(e.target.value)} />
+              </div>
+            )}
+            <button type="button" className="btnPrimary" disabled={smsBusy} onClick={() => void saveSmsProvider()} style={{ background: "#059669", borderColor: "#047857" }}>💾 Guardar y activar proveedor SMS</button>
+            <div style={{ display: "flex", gap: 8, alignItems: "center", paddingTop: 4, borderTop: "1px solid rgba(16,185,129,0.3)" }}>
+              <input type="tel" className="miniInput" style={{ flex: 1 }} placeholder="Celular de prueba de 10 dígitos" value={smsTestPhone} onChange={(e) => setSmsTestPhone(e.target.value)} />
+              <button type="button" className="btnSecondary" disabled={smsBusy} onClick={() => void testSmsProvider()} style={{ whiteSpace: "nowrap" }}>Probar SMS</button>
+            </div>
+          </div>
         </div>
       )}
 
