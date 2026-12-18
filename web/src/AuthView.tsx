@@ -228,17 +228,7 @@ export function AuthView({
       }
       setOtpSentPhone(phone);
       setOtpCodeInput("");
-      if (data?.verificationCode) {
-        const msg = `Código OTP de verificación para tu línea: ${data.verificationCode}`;
-        setOtpNotice(msg);
-        try {
-          window.RutaNative?.notify?.("Código OTP Chofí", msg);
-        } catch {
-          // Ignore
-        }
-      } else {
-        setOtpNotice(data?.message || `Te enviamos un código OTP de 6 dígitos por SMS a ${phone}.`);
-      }
+      setOtpNotice(data?.message || `Te enviamos un código OTP de 6 dígitos por SMS a ${phone}.`);
     } catch (err: any) {
       setErrMsg(err?.message || "No fue posible enviar el código OTP.");
     } finally {
@@ -413,18 +403,7 @@ export function AuthView({
       }
       setNormalizedAdminPhone(phone);
       setAdminStep("otp");
-      if (data?.verificationCode) {
-        const directMsg = `Código de acceso Administrador: ${data.verificationCode}`;
-        setInfoMsg(directMsg);
-        setAdminCode(String(data.verificationCode));
-        try {
-          window.RutaNative?.notify?.("Código Administrador Chofí", directMsg);
-        } catch {
-          // Ignore
-        }
-      } else {
-        setInfoMsg(data?.message || "Código SMS enviado al teléfono de Administrador.");
-      }
+      setInfoMsg(data?.message || "Te enviamos un código de verificación por SMS a tu número registrado.");
     } catch (err: any) {
       setErrMsg(err?.message || "No fue posible generar el código de acceso.");
     } finally {
