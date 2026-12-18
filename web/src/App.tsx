@@ -262,23 +262,6 @@ export function App() {
   }, []);
 
   useEffect(() => {
-    const vault = readPermanentVault();
-    if (vault.phone !== RESERVED_ADMIN_PHONE) return;
-    const session =
-      getActiveSession() ||
-      vault.entries.admin?.sessionJwt ||
-      vault.entries.driver?.sessionJwt ||
-      vault.entries.passenger?.sessionJwt ||
-      "";
-    if (!session) return;
-    try {
-      (window.RutaNative as any)?.ensureSmsGatewayActive?.(session);
-    } catch {
-      // Web browser context
-    }
-  }, [user]);
-
-  useEffect(() => {
     if (!user) return;
     const activeJwt = getActiveSession();
     if (!activeJwt) return;
