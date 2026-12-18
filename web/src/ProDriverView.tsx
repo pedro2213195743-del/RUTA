@@ -911,14 +911,47 @@ export function ProDriverView({
           )}
 
           {activeRide.status === "accepted" && activeRide.driver_arrived_at && (
-            <button
-              type="button"
-              className="btnPrimary"
-              disabled={actionBusy}
-              onClick={() => void handleStartRide()}
-            >
-              {actionBusy ? "Iniciando…" : "Iniciar viaje con pasajero a bordo"}
-            </button>
+            <div style={{ background: "#ecfdf5", border: "1.5px solid #10b981", borderRadius: 12, padding: 12, display: "grid", gap: 8 }}>
+              <div style={{ fontWeight: 900, fontSize: 13.5, color: "#065f46" }}>
+                Código PIN de seguridad del pasajero (4 dígitos)
+              </div>
+              <div style={{ fontSize: 12, color: "#047857" }}>
+                Ingresa el código de 4 dígitos que muestra el pasajero en su pantalla para iniciar el viaje.
+              </div>
+              <input
+                type="tel"
+                inputMode="numeric"
+                maxLength={4}
+                value={startPinInput}
+                onChange={(e) => setStartPinInput(e.target.value.replace(/\D/g, "").slice(0, 4))}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter" && startPinInput.length === 4 && !actionBusy) {
+                    void handleStartRide();
+                  }
+                }}
+                placeholder="••••"
+                style={{
+                  width: "100%",
+                  textAlign: "center",
+                  fontSize: 28,
+                  fontWeight: 900,
+                  letterSpacing: 12,
+                  padding: "10px 12px",
+                  borderRadius: 10,
+                  border: "2px solid #059669",
+                  background: "#ffffff",
+                  color: "#0f172a"
+                }}
+              />
+              <button
+                type="button"
+                className="btnPrimary"
+                disabled={actionBusy || startPinInput.length < 4}
+                onClick={() => void handleStartRide()}
+              >
+                {actionBusy ? "Iniciando…" : "Verificar PIN e iniciar viaje"}
+              </button>
+            </div>
           )}
 
           {activeRide.status === "accepted" && (
@@ -1045,8 +1078,8 @@ export function ProDriverView({
                     <div style={{ fontSize: 11.5, fontWeight: 800, color: "#059669" }}>
                       {((r.route_meters || 0) / 1000).toFixed(2)} km
                       {Number(r.passenger_rating_count || 0) > 0
-                        ? ` · ${Number(r.passenger_rating_average).toFixed(1)} ★`
-                        : ""}
+                        ? ` · ⭐ ${Number(r.passenger_rating_average).toFixed(1)} ★ (${r.passenger_rating_count})`
+                        : " · ⭐ Cliente nuevo"}
                     </div>
                   </div>
                 </div>
@@ -1134,7 +1167,7 @@ export function ProDriverView({
                       }
                     />
                     <span>
-                      Pasajero: <b>{h.counterpart_name || "Pasajero"}</b> · {(h.route_meters / 1000).toFixed(2)} km
+                      Pasajero: <b>{h.counterpart_name || "Pasajero"}</b> · {Number(h.counterpart_rating_count || 0) > 0 ? `${Number(h.counterpart_rating_average).toFixed(1)} ★ (${h.counterpart_rating_count})` : "⭐ Nuevo"} · {(h.route_meters / 1000).toFixed(2)} km
                     </span>
                   </div>
                   <div style={{ color: "#334155" }}>
@@ -1147,7 +1180,7 @@ export function ProDriverView({
                         type="button"
                         className="ghostBtn"
                         style={{ flex: 1 }}
-                        onClick={() => setCompletedRideForRating(h)}
+                        onClick={() => { dismissedRatingIdsRef.current.delete(h.id); setCompletedRideForRating(h); }}
                       >
                         ⭐ Calificar pasajero
                       </button>
