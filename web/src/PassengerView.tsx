@@ -9,7 +9,7 @@ import type {
 } from "./api";
 import { Avatar } from "./CameraBox";
 import { MunicipalitySelector } from "./MunicipalitySelector";
-import { UserStatsBanner } from "./StatsAndExampleWidgets";
+import { UserStatsBanner, SatisfactionSurveyModal } from "./StatsAndExampleWidgets";
 import {
   INITIAL_OPERATING_HUB,
   getMunicipalityByCode
@@ -360,6 +360,7 @@ export function PassengerView({
   const [stars, setStars] = useState(5);
   const [ratingComment, setRatingComment] = useState("");
   const [submittingRating, setSubmittingRating] = useState(false);
+  const [surveyTargetRide, setSurveyTargetRide] = useState<any | null>(null);
   const [sharingMyGps, setSharingMyGps] = useState(false);
   const [showHistory, setShowHistory] = useState(false);
   const [historyRides, setHistoryRides] = useState<RideHistoryEntry[]>([]);
@@ -389,18 +390,11 @@ export function PassengerView({
         if (!cancelled && res.ride) {
           if (res.ride.status === "completed") {
             if (dismissedCompletedIdsRef.current.has(res.ride.id)) return;
-            setRatingStatus({ completed: true, ratedByMe: false });
             const rStatus = await api.getRideRatingStatus(res.ride.id).catch(() => null);
-            if (!cancelled && rStatus) {
-              setRatingStatus({
-                completed: Boolean(rStatus.completed ?? true),
-                ratedByMe: Boolean(rStatus.ratedByMe)
-              });
-            }
-            if (!cancelled) {
-              setActiveRide(res.ride);
-            }
-            return;
+          if (!cancelled && rStatus && !rStatus.ratedByMe) {
+            setSurveyTargetRide(res.ride);
+          }
+          return;
           }
           setActiveRide(res.ride);
           try {
@@ -419,8 +413,7 @@ export function PassengerView({
           if (!cancelled && prev && prev.status === "completed") {
             const rStatus = await api.getRideRatingStatus(lastId).catch(() => null);
             if (!cancelled && rStatus && !rStatus.ratedByMe) {
-              setActiveRide(prev);
-              setRatingStatus({ completed: true, ratedByMe: false });
+             setSurveyTargetRide(prev);
             }
           }
         }
@@ -545,10 +538,26 @@ export function PassengerView({
         }
 
         if (fresh.status === "completed") {
+      setStatsTick((t) => t + 1);
           const rs = await api.getRideRatingStatus(activeRide.id).catch(() => null);
-          if (!cancelled && rs) {
-            setRatingStatus({ completed: rs.completed, ratedByMe: rs.ratedByMe });
+          if (!cancelled && rs && !rs.ratedByMe && !dismissedCompletedIdsRef.current.has(fresh.id)) {
+            setSurveyTargetRide(fresh);
           }
+          if (!cancelled) {
+            setActiveRide(null);
+            setSharingMyGps(false);
+            setMessages([]);
+            setShareInfo(null);
+            onSetDestination(null);
+            setDestQuery("");
+            onActivePolylineChange("");
+            onPeerLocationChange(null);
+            try {
+              sessionStorage.removeItem(ACTIVE_RIDE_SESSION_KEY);
+            } catch {
+              // Ignore
+            }
+          } 
         }
       } catch {
         // Retry next cycle
@@ -1055,6 +1064,45 @@ export function PassengerView({
       sessionStorage.removeItem(ACTIVE_RIDE_SESSION_KEY);
     } catch {
       // Ignore
+    }
+  };
+
+  const handleDismissPassengerSurvey = () => {
+    const targetId =
+      surveyTargetRide?.id || (activeRide?.status === "completed" ? activeRide.id : null);
+    if (targetId) {
+      dismissedCompletedIdsRef.current.add(targetId);
+      void api.dismissRideRating(targetId).catch(() => {});
+    }
+    setSurveyTargetRide(null);
+    if (activeRide?.status === "completed") {
+      closeCompletedRide();
+    }
+  };
+
+  const handleSubmitSurveyModal = async (chosenStars: number, chosenComment: string) => {
+    const targetId =
+      surveyTargetRide?.id || (activeRide?.status === "completed" ? activeRide.id : null);
+    if (!targetId) return;
+    setSubmittingRating(true);
+    setErrMsg("");
+    try {
+      await api.submitRideRating(targetId, chosenStars, chosenComment);
+      dismissedCompletedIdsRef.current.add(targetId);
+      setSurveyTargetRide(null);
+      setRatingStatus({ completed: true, ratedByMe: true });
+      setStatsTick((t) => t + 1);
+      if (showHistory) {
+        await refreshHistory();
+      }
+      onToast("⭐", "Calificación registrada", "Gracias por evaluar tu servicio.");
+      if (activeRide?.status === "completed") {
+        closeCompletedRide();
+      }
+    } catch (err: any) {
+      setErrMsg(err?.message || "No se pudo guardar tu calificación.");
+    } finally {
+      setSubmittingRating(false);
     }
   };
 
@@ -1673,7 +1721,20 @@ export function PassengerView({
   void onLocateGps;
 
   return (
-    <div className="card" style={{ display: "grid", gap: 12 }}>
+    <div className="card" style={{ display: "grid", gap: 12  }}>
+      <SatisfactionSurveyModal
+        open={Boolean(surveyTargetRide)}
+        rideKey={surveyTargetRide?.id || null}
+        targetRole="driver"
+        personName={surveyTargetRide?.driver_name || surveyTargetRide?.counterpart_name || "Conductor Chofí"}
+        personPhotoUrl={surveyTargetRide?.driver_photo_url || surveyTargetRide?.counterpart_photo_url || null}
+        personRatingAverage={Number(surveyTargetRide?.driver_rating_average ?? surveyTargetRide?.counterpart_rating_average ?? 0)}
+        personRatingCount={Number(surveyTargetRide?.driver_rating_count ?? surveyTargetRide?.counterpart_rating_count ?? 0)}
+        fareMxn={surveyTargetRide?.quoted_price_mxn != null ? Number(surveyTargetRide.quoted_price_mxn) : null}
+        submitting={submittingRating}
+        onClose={handleDismissPassengerSurvey}
+        onSubmit={(chosenStars, chosenComment) => handleSubmitSurveyModal(chosenStars, chosenComment)}
+          />
       <UserStatsBanner role="passenger" refreshTrigger={statsTick + historyRides.length} />
 
       <div
@@ -1996,20 +2057,14 @@ export function PassengerView({
                     {h.received_rating ? `${h.received_rating.stars} ★` : "Sin calificar"}
                   </div>
                   {h.can_rate && (
-                    <div style={{ display: "flex", gap: 4, marginTop: 2 }}>
-                      {[1, 2, 3, 4, 5].map((s) => (
-                        <button
-                          key={s}
-                          type="button"
-                          className="ghostBtn"
-                          style={{ flex: 1, padding: "5px 4px" }}
-                          disabled={historyRatingId === h.id}
-                          onClick={() => void handleRateHistoryRide(h.id, s)}
-                        >
-                          {s}★
-                        </button>
-                      ))}
-                    </div>
+                 <button
+                      type="button"
+                      className="btnPrimary"
+                      style={{ marginTop: 4, padding: "8px 12px", fontSize: 13 }}
+                      onClick={() => setSurveyTargetRide(h)}
+                    >
+                      Calificar conductor (opcional)
+                    </button>
                   )}
                 </div>
               ))
