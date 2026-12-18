@@ -89,6 +89,13 @@ export function ProDriverView({
   const pollBusyRef = useRef(false);
   const seenAvailIdsRef = useRef<Set<string>>(new Set());
   const chatBusyRef = useRef(false);
+  const [startPinInput, setStartPinInput] = useState("");
+  const [driverOwnRating, setDriverOwnRating] = useState<{ average: number; count: number }>({ average: 0, count: 0 });
+  const dismissedRatingIdsRef = useRef<Set<string>>(new Set());
+
+  useEffect(() => {
+    setStartPinInput("");
+  }, [activeRide?.id]);
 
   const refreshDossier = async () => {
     setLoadingDossier(true);
@@ -156,15 +163,26 @@ export function ProDriverView({
       try {
         const mine = await api.myActiveDriverRide();
         if (cancelled) return;
-        setActiveRide(mine.ride || null);
-        if (mine.ride?.route_polyline) {
-          onActivePolylineChange(mine.ride.route_polyline);
-        } else if (!mine.ride) {
+        const rawRide = mine.ride || null;
+        const activeItem = rawRide && rawRide.status === "completed" ? null : rawRide;
+        if (rawRide && rawRide.status === "completed") {
+          setActiveRide(null);
           onActivePolylineChange("");
+          onPeerLocationChange(null);
+          if (rawRide.id && !dismissedRatingIdsRef.current.has(rawRide.id)) {
+            setCompletedRideForRating((prev: any) => (prev?.id === rawRide.id ? prev : rawRide));
+          }
+        } else {
+          setActiveRide(activeItem);
+          if (activeItem?.route_polyline) {
+            onActivePolylineChange(activeItem.route_polyline);
+          } else if (!activeItem) {
+            onActivePolylineChange("");
+          }
         }
 
-        if (mine.ride && ["accepted", "in_progress"].includes(mine.ride.status)) {
-          const peerLoc = await api.getRideLocation(mine.ride.id).catch(() => null);
+        if (activeItem && ["accepted", "in_progress"].includes(activeItem.status)) {
+          const peerLoc = await api.getRideLocation(activeItem.id).catch(() => null);
           if (!cancelled && peerLoc?.location) {
             onPeerLocationChange({
               lat: peerLoc.location.latitude,
@@ -177,7 +195,7 @@ export function ProDriverView({
           onPeerLocationChange(null);
         }
 
-        if (!mine.ride && online) {
+        if (!activeItem && online) {
           const avail = await api.availableRides();
           if (!cancelled) {
             if (typeof avail.isOnline === "boolean") setOnline(avail.isOnline);
@@ -330,15 +348,25 @@ export function ProDriverView({
 
   const handleStartRide = async () => {
     if (!activeRide?.id) return;
+    const cleanPin = startPinInput.replace(/\D/g, "").slice(0, 4);
+    if (cleanPin.length !== 4) {
+      const msg = "Ingresa el código PIN de 4 dígitos que te proporcionó el pasajero.";
+      setErrMsg(msg);
+      onToast("🔐", "PIN requerido", msg);
+      return;
+    }
     setActionBusy(true);
     setErrMsg("");
     try {
-      await api.startRide(activeRide.id);
+      await api.startRide(activeRide.id, cleanPin);
+      setStartPinInput("");
       const mine = await api.myActiveDriverRide();
       setActiveRide(mine.ride || null);
       onToast("🛣️", "Viaje iniciado", "Dirígete al destino acordado.");
     } catch (err: any) {
-      setErrMsg(err?.message || "No se pudo iniciar el viaje.");
+      const msg = err?.message || "PIN incorrecto o no se pudo iniciar el viaje.";
+      setErrMsg(msg);
+      onToast("⚠️", "No se pudo iniciar", msg);
     } finally {
       setActionBusy(false);
     }
@@ -444,7 +472,9 @@ export function ProDriverView({
     setSubmittingRating(true);
     try {
       await api.submitRideRating(completedRideForRating.id, stars, ratingComment.trim());
+      dismissedRatingIdsRef.current.add(completedRideForRating.id);
       setCompletedRideForRating(null);
+      setStatsTick((prev) => prev + 1);
       setRatingComment("");
       if (showHistory) void refreshHistory();
       onToast("⭐", "Evaluación guardada", "Listo para recibir nuevos viajes.");
@@ -541,7 +571,7 @@ export function ProDriverView({
 
   return (
     <div className="card" style={{ display: "grid", gap: 12 }}>
-      <div className="driverHero" style={{ marginBottom: 0 }}>
+      <div className="driverHero" style={{ marginBottom: 0, flexWrap: "wrap", gap: 10 }}>
         <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
           <Avatar
             name={user.fullName}
@@ -558,6 +588,9 @@ export function ProDriverView({
               Conductor Autorizado Chofí
             </div>
             <div style={{ fontSize: 17, fontWeight: 900, marginTop: 2 }}>{user.fullName}</div>
+            <div style={{ display: "inline-flex", alignItems: "center", gap: 4, marginTop: 4, background: "rgba(255,255,255,0.14)", border: "1px solid rgba(251,191,36,0.5)", borderRadius: 999, padding: "2px 8px", fontSize: 11, fontWeight: 800, color: "#fef3c7" }}>
+              {driverOwnRating.count > 0 ? `★ ${driverOwnRating.average.toFixed(1)} · ${driverOwnRating.count} evaluación(es)` : "★ Nuevo · Sin calificaciones aún"}
+            </div>
           </div>
         </div>
         <button
@@ -588,7 +621,7 @@ export function ProDriverView({
         }}
       />
 
-      <UserStatsBanner role="driver" refreshTrigger={statsTick} />
+      <UserStatsBanner role="driver" refreshTrigger={statsTick} onRatingLoaded={setDriverOwnRating} />
 
       <MunicipalitySelector
         label="Municipio base de operación (Puebla 217 · Tlaxcala 60)"
@@ -653,9 +686,18 @@ export function ProDriverView({
 
       {completedRideForRating ? (
         <div className="reqItem" style={{ marginBottom: 0, display: "grid", gap: 9 }}>
-          <span className="fieldLabel" style={{ marginBottom: 0 }}>
-            Califica al pasajero del viaje finalizado
-          </span>
+          <span className="fieldLabel" style={{ marginBottom: 0 }}>Califica al pasajero del viaje finalizado</span>
+          <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
+            <Avatar name={completedRideForRating.passenger_name || completedRideForRating.counterpart_name || "Cliente"} photoUrl={completedRideForRating.passenger_photo_url || completedRideForRating.counterpart_photo_url} size={42} />
+            <div>
+              <div style={{ fontWeight: 900, fontSize: 14, color: "#0f172a" }}>{completedRideForRating.passenger_name || completedRideForRating.counterpart_name || "Cliente"}</div>
+              <div style={{ fontSize: 11.5, color: "#92400e", fontWeight: 800 }}>
+                {Number(completedRideForRating.passenger_rating_count ?? completedRideForRating.counterpart_rating_count ?? 0) > 0
+                  ? `★ ${Number(completedRideForRating.passenger_rating_average ?? completedRideForRating.counterpart_rating_average ?? 0).toFixed(1)} · ${completedRideForRating.passenger_rating_count ?? completedRideForRating.counterpart_rating_count} evaluación(es)`
+                  : "★ Cliente nuevo · Sin calificaciones previas"}
+              </div>
+            </div>
+          </div>
           <div style={{ display: "flex", gap: 6 }}>
             {[1, 2, 3, 4, 5].map((n) => (
               <button
@@ -683,9 +725,12 @@ export function ProDriverView({
             <button
               type="button"
               className="ghostBtn"
-              onClick={() => setCompletedRideForRating(null)}
+              onClick={() => {
+                if (completedRideForRating?.id) dismissedRatingIdsRef.current.add(completedRideForRating.id);
+                setCompletedRideForRating(null);
+              }}
             >
-              Omitir
+              Más tarde
             </button>
             <button
               type="button"
@@ -694,7 +739,7 @@ export function ProDriverView({
               disabled={submittingRating}
               onClick={() => void handleSubmitPassengerRating()}
             >
-              Guardar
+              Enviar calificación
             </button>
           </div>
           <button
@@ -762,11 +807,7 @@ export function ProDriverView({
                   <div style={{ fontWeight: 900, fontSize: 14, color: "#0f172a" }}>
                     {activeRide.passenger_name}
                   </div>
-                  {Number(activeRide.passenger_rating_count || 0) > 0 && (
-                    <div style={{ fontSize: 11.5, color: "#64748b", fontWeight: 700 }}>
-                      {Number(activeRide.passenger_rating_average).toFixed(1)} ★ · {activeRide.passenger_rating_count} evaluación(es)
-                    </div>
-                  )}
+                  <div style={{ fontSize: 11.5, color: "#92400e", fontWeight: 800 }}>{Number(activeRide.passenger_rating_count || 0) > 0 ? `★ ${Number(activeRide.passenger_rating_average).toFixed(1)} · ${activeRide.passenger_rating_count} evaluación(es)` : "★ Cliente nuevo"}</div>
                 </div>
               </div>
             )}
