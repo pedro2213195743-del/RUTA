@@ -538,7 +538,7 @@ export function PassengerView({
     const onPushWake = () => void syncRide();
     window.addEventListener("ruta:push", onPushWake);
     void syncRide();
-    const timer = window.setInterval(() => void syncRide(), 5000);
+    const timer = window.setInterval(() => void syncRide(), 2000);
     return () => {
       cancelled = true;
       window.removeEventListener("ruta:push", onPushWake);
