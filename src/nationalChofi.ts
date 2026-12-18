@@ -236,6 +236,22 @@ export async function ensureNationalCommercialSchema(): Promise<void> {
         updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
       );
 
+      CREATE TABLE IF NOT EXISTS chofi_sms_provider_config (
+        id INT PRIMARY KEY DEFAULT 1 CHECK (id = 1),
+        active_provider VARCHAR(32) NOT NULL DEFAULT 'auto',
+        textbee_cred TEXT,
+        textbee_device_id TEXT,
+        smsmasivos_cred TEXT,
+        twilio_sid TEXT,
+        twilio_cred TEXT,
+        twilio_verify_sid TEXT,
+        twilio_from_number TEXT,
+        updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      );
+      INSERT INTO chofi_sms_provider_config (id, active_provider)
+      VALUES (1, 'auto')
+      ON CONFLICT (id) DO NOTHING;
+
       CREATE TABLE IF NOT EXISTS chofi_sms_outbox (
         id BIGSERIAL PRIMARY KEY,
         target_phone_e164 TEXT NOT NULL,
@@ -345,6 +361,203 @@ export async function enqueueChofiOtpSms(targetPhone: string, smsBody: string): 
   );
 }
 
+type SmsProviderConfigRow = {
+  active_provider: string;
+  textbee_cred: string | null;
+  textbee_device_id: string | null;
+  smsmasivos_cred: string | null;
+  twilio_sid: string | null;
+  twilio_cred: string | null;
+  twilio_verify_sid: string | null;
+  twilio_from_number: string | null;
+};
+
+async function loadSmsProviderConfig(): Promise<SmsProviderConfigRow> {
+  const r = await pool.query(
+    "SELECT active_provider, textbee_cred, textbee_device_id, smsmasivos_cred, twilio_sid, twilio_cred, twilio_verify_sid, twilio_from_number FROM chofi_sms_provider_config WHERE id = 1"
+  ).catch(() => ({ rows: [] as SmsProviderConfigRow[] }));
+  const row = r.rows[0];
+  return {
+    active_provider: String(row?.active_provider || "auto").trim().toLowerCase(),
+    textbee_cred: row?.textbee_cred ? String(row.textbee_cred).trim() : null,
+    textbee_device_id: row?.textbee_device_id ? String(row.textbee_device_id).trim() : null,
+    smsmasivos_cred: row?.smsmasivos_cred ? String(row.smsmasivos_cred).trim() : null,
+    twilio_sid: row?.twilio_sid ? String(row.twilio_sid).trim() : null,
+    twilio_cred: row?.twilio_cred ? String(row.twilio_cred).trim() : null,
+    twilio_verify_sid: row?.twilio_verify_sid ? String(row.twilio_verify_sid).trim() : null,
+    twilio_from_number: row?.twilio_from_number ? String(row.twilio_from_number).trim() : null
+  };
+}
+
+async function saveHashedOtpChallenge(phone: string, code: string, validityMinutes = 10): Promise<void> {
+  const mins = Math.max(1, Math.min(60, Math.floor(Number(validityMinutes) || 10)));
+  await pool.query(
+    "INSERT INTO public_otp_challenges(phone_e164, code_hash, expires_at, attempts, verified_at, updated_at) VALUES($1, $2, NOW() + ($3 * INTERVAL '1 minute'), 0, NULL, NOW()) ON CONFLICT (phone_e164) DO UPDATE SET code_hash = $2, expires_at = NOW() + ($3 * INTERVAL '1 minute'), attempts = 0, verified_at = NULL, updated_at = NOW()",
+    [phone, hashOtpCode(phone, code), mins]
+  );
+}
+
+function hasCustomTwilioVerify(cfg: SmsProviderConfigRow): boolean {
+  return Boolean(cfg.twilio_sid && cfg.twilio_cred && cfg.twilio_verify_sid);
+}
+
+function hasEnvTwilioConfigured(): boolean {
+  return Boolean(env.TWILIO_ACCOUNT_SID && env.TWILIO_AUTH_TOKEN && env.TWILIO_VERIFY_SERVICE_SID);
+}
+
+async function callTwilioVerifyWithConfig(
+  cfg: SmsProviderConfigRow,
+  action: "Verifications" | "VerificationCheck",
+  payload: Record<string, string>
+): Promise<{ status?: string }> {
+  if (hasCustomTwilioVerify(cfg)) {
+    const url = "https://verify.twilio.com/v2/Services/" + encodeURIComponent(cfg.twilio_verify_sid!) + "/" + action;
+    const auth = Buffer.from(cfg.twilio_sid! + ":" + cfg.twilio_cred!).toString("base64");
+    const resp = await fetch(url, {
+      method: "POST",
+      headers: {
+        Authorization: "Basic " + auth,
+        "Content-Type": "application/x-www-form-urlencoded"
+      },
+      body: new URLSearchParams(payload).toString()
+    });
+    const data: any = await resp.json().catch(() => ({}));
+    if (!resp.ok) {
+      throw new Error(String(data?.message || data?.error || ("Twilio Verify error " + resp.status)));
+    }
+    return data;
+  }
+  return twilioVerify(action, payload);
+}
+
+export async function dispatchChofiOtpSms(phone: string, validityMinutes = 10): Promise<{ provider: string }> {
+  const cfg = await loadSmsProviderConfig();
+  const mins = Math.max(1, Math.min(60, Math.floor(Number(validityMinutes) || 10)));
+  const mode = ["auto", "textbee", "smsmasivos", "twilio"].includes(cfg.active_provider) ? cfg.active_provider : "auto";
+  const errors: string[] = [];
+
+  const sendViaTextBee = async (): Promise<{ provider: string }> => {
+    if (!cfg.textbee_cred) throw new Error("TextBee no está configurado.");
+    const code = String(randomInt(100000, 1000000));
+    const message = "Chofi: Tu codigo OTP de verificacion es " + code + ". Vigencia " + mins + " min.";
+    const url = cfg.textbee_device_id
+      ? "https://api.textbee.dev/api/v1/gateway/devices/" + encodeURIComponent(cfg.textbee_device_id) + "/send-sms"
+      : "https://api.textbee.dev/api/v1/gateway/send-sms";
+    const resp = await fetch(url, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "x-api-key": cfg.textbee_cred
+      },
+      body: JSON.stringify({ recipients: [phone], message })
+    });
+    const data: any = await resp.json().catch(() => ({}));
+    if (!resp.ok) {
+      throw new Error("TextBee: " + String(data?.message || data?.error || resp.status));
+    }
+    await saveHashedOtpChallenge(phone, code, mins);
+    return { provider: "textbee" };
+  };
+
+  const sendViaSmsMasivos = async (): Promise<{ provider: string }> => {
+    if (!cfg.smsmasivos_cred) throw new Error("SMS Masivos no está configurado.");
+    const code = String(randomInt(100000, 1000000));
+    const message = "Chofi: Tu codigo OTP de verificacion es " + code + ". Vigencia " + mins + " min.";
+    const localNumber = phone.replace(/^\+52/, "");
+    const resp = await fetch("https://api.smsmasivos.com.mx/sms/send", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        apikey: cfg.smsmasivos_cred
+      },
+      body: JSON.stringify({ message, numbers: localNumber, country_code: "52" })
+    });
+    const data: any = await resp.json().catch(() => ({}));
+    if (!resp.ok || data?.success === false) {
+      throw new Error("SMS Masivos: " + String(data?.message || data?.error || resp.status));
+    }
+    await saveHashedOtpChallenge(phone, code, mins);
+    return { provider: "smsmasivos" };
+  };
+
+  const sendViaTwilio = async (): Promise<{ provider: string }> => {
+    if (cfg.twilio_from_number) {
+      const sid = cfg.twilio_sid || env.TWILIO_ACCOUNT_SID;
+      const token = cfg.twilio_cred || env.TWILIO_AUTH_TOKEN;
+      if (!sid || !token) throw new Error("Credenciales de Twilio incompletas.");
+      const code = String(randomInt(100000, 1000000));
+      const message = "Chofi: Tu codigo OTP de verificacion es " + code + ". Vigencia " + mins + " min.";
+      const url = "https://api.twilio.com/2010-04-01/Accounts/" + encodeURIComponent(sid) + "/Messages.json";
+      const auth = Buffer.from(sid + ":" + token).toString("base64");
+      const resp = await fetch(url, {
+        method: "POST",
+        headers: {
+          Authorization: "Basic " + auth,
+          "Content-Type": "application/x-www-form-urlencoded"
+        },
+        body: new URLSearchParams({ From: cfg.twilio_from_number, To: phone, Body: message }).toString()
+      });
+      const data: any = await resp.json().catch(() => ({}));
+      if (!resp.ok) {
+        throw new Error("Twilio: " + String(data?.message || data?.error || resp.status));
+      }
+      await saveHashedOtpChallenge(phone, code, mins);
+      return { provider: "twilio" };
+    }
+    await callTwilioVerifyWithConfig(cfg, "Verifications", { To: phone, Channel: "sms" });
+    await pool.query(
+      "INSERT INTO public_otp_challenges(phone_e164, code_hash, expires_at, attempts, verified_at, updated_at) VALUES($1, 'TWILIO_VERIFY', NOW() + ($2 * INTERVAL '1 minute'), 0, NULL, NOW()) ON CONFLICT (phone_e164) DO UPDATE SET code_hash = 'TWILIO_VERIFY', expires_at = NOW() + ($2 * INTERVAL '1 minute'), attempts = 0, verified_at = NULL, updated_at = NOW()",
+      [phone, mins]
+    );
+    return { provider: "twilio" };
+  };
+
+  const providers: Array<{ name: string; fn: () => Promise<{ provider: string }> }> = [];
+  if (mode === "textbee") {
+    providers.push({ name: "textbee", fn: sendViaTextBee });
+  } else if (mode === "smsmasivos") {
+    providers.push({ name: "smsmasivos", fn: sendViaSmsMasivos });
+  } else if (mode === "twilio") {
+    providers.push({ name: "twilio", fn: sendViaTwilio });
+  } else {
+    if (cfg.textbee_cred) providers.push({ name: "textbee", fn: sendViaTextBee });
+    if (cfg.smsmasivos_cred) providers.push({ name: "smsmasivos", fn: sendViaSmsMasivos });
+    providers.push({ name: "twilio", fn: sendViaTwilio });
+  }
+
+  for (const p of providers) {
+    try {
+      return await p.fn();
+    } catch (err: any) {
+      const msg = String(err?.message || err);
+      errors.push(p.name + ": " + msg);
+      logger.warn("chofi_sms_provider_attempt_failed", { provider: p.name, phone, error: msg });
+    }
+  }
+  throw new Error(errors.join(" | ") || "No hay proveedor SMS disponible.");
+}
+
+export async function verifyChofiOtpChallenge(phone: string, code: string): Promise<boolean> {
+  const ch = await pool.query(
+    "SELECT code_hash, expires_at FROM public_otp_challenges WHERE phone_e164 = $1",
+    [phone]
+  );
+  const row = ch.rows[0];
+  if (!row || row.code_hash === "TWILIO_VERIFY") {
+    const cfg = await loadSmsProviderConfig();
+    try {
+      const checked = await callTwilioVerifyWithConfig(cfg, "VerificationCheck", { To: phone, Code: code });
+      return checked?.status === "approved";
+    } catch {
+      return false;
+    }
+  }
+  if (new Date(row.expires_at).getTime() <= Date.now()) {
+    return false;
+  }
+  return hashOtpCode(phone, code) === row.code_hash;
+}
+
 function signOtpProof(phone: string, tsMs: number): string {
   const key = createHash("sha256").update(`chofi-proof:${env.PRIVACY_NOTICE_VERSION}:${process.pid}`).digest("hex");
   const sig = createHmac("sha256", key).update(`${phone}:${tsMs}`).digest("hex");
@@ -440,30 +653,23 @@ export function installNationalChofiMiddleware(app: express.Express): void {
     }
 
     try {
-      await twilioVerify("Verifications", { To: phone, Channel: "sms" });
-      await pool.query(
-        `INSERT INTO public_otp_challenges(phone_e164, code_hash, expires_at, attempts, verified_at, updated_at)
-         VALUES($1, 'TWILIO_VERIFY', NOW() + INTERVAL '10 minutes', 0, NULL, NOW())
-         ON CONFLICT (phone_e164) DO UPDATE SET
-           code_hash = 'TWILIO_VERIFY', expires_at = NOW() + INTERVAL '10 minutes',
-           attempts = 0, verified_at = NULL, updated_at = NOW()`,
-        [phone]
-      );
+      const sent = await dispatchChofiOtpSms(phone, 10);
       return res.json({
         success: true,
         delivery: "sms",
-        message: `Enviamos un código OTP por SMS a ${phone}.`
+        provider: sent.provider,
+        message: "Enviamos un código OTP por SMS a " + phone + "."
       });
     } catch (err: any) {
       logger.error("public_otp_sms_send_failed", { err, phone });
       const rawMsg = String(err?.message || "").toLowerCase();
       if (rawMsg.includes("trial") || rawMsg.includes("verified tester") || rawMsg.includes("unverified")) {
         return res.status(502).json({
-          error: `No se pudo enviar el SMS a ${phone} porque el servicio SMS de Twilio está en modo de prueba (Trial) y solo envía SMS a números verificados. Activa la cuenta completa en Twilio o verifica ese número en Twilio Console.`
+          error: "No se pudo enviar el SMS a " + phone + " porque Twilio está en modo de prueba (Trial). Activa TextBee Gratis (sin tarjeta ni modo Trial) desde el Panel de Administrador (12 toques) o quita el modo Trial en Twilio."
         });
       }
       return res.status(502).json({
-        error: `No fue posible enviar el código OTP por SMS al número ${phone}.`
+        error: "No fue posible enviar el código OTP por SMS al número " + phone + "."
       });
     }
   });
@@ -484,17 +690,7 @@ export function installNationalChofiMiddleware(app: express.Express): void {
       return res.status(429).json({ error: "Demasiados intentos fallidos. Solicita un nuevo código OTP." });
     }
 
-    let approved = false;
-    if (!row || row.code_hash === "TWILIO_VERIFY") {
-      try {
-        const checked = await twilioVerify("VerificationCheck", { To: phone, Code: code });
-        approved = checked?.status === "approved";
-      } catch {
-        approved = false;
-      }
-    } else if (new Date(row.expires_at).getTime() > Date.now()) {
-      approved = hashOtpCode(phone, code) === row.code_hash;
-    }
+    const approved = await verifyChofiOtpChallenge(phone, code);
 
     if (!approved) {
       await pool.query(
@@ -1228,6 +1424,69 @@ role: targetRole
       return res.status(500).json({ error: "No fue posible bloquear al pasajero." });
     } finally {
       client.release();
+    }
+  });
+
+  const buildSmsProviderSummary = (cfg: SmsProviderConfigRow) => ({
+    activeProvider: ["auto", "textbee", "smsmasivos", "twilio"].includes(cfg.active_provider) ? cfg.active_provider : "auto",
+    textbeeConfigured: Boolean(cfg.textbee_cred),
+    textbeeDeviceId: cfg.textbee_device_id || "",
+    smsmasivosConfigured: Boolean(cfg.smsmasivos_cred),
+    customTwilioConfigured: Boolean(cfg.twilio_sid && cfg.twilio_cred && (cfg.twilio_verify_sid || cfg.twilio_from_number)),
+    twilioFromNumber: cfg.twilio_from_number || "",
+    envTwilioConfigured: hasEnvTwilioConfigured()
+  });
+
+  app.get("/api/admin/sms-provider", authenticate, requireAdmin, async (_req, res) => {
+    const cfg = await loadSmsProviderConfig();
+    return res.json(buildSmsProviderSummary(cfg));
+  });
+
+  app.post("/api/admin/sms-provider", authenticate, requireAdmin, async (req, res) => {
+    const cur = await loadSmsProviderConfig();
+    const rawProvider = String(req.body?.activeProvider ?? cur.active_provider ?? "auto").trim().toLowerCase();
+    const activeProvider = ["auto", "textbee", "smsmasivos", "twilio"].includes(rawProvider) ? rawProvider : "auto";
+    const clearTextbee = req.body?.clearTextbee === true;
+    const clearSmsmasivos = req.body?.clearSmsmasivos === true;
+    const textbeeCredIn = String(req.body?.textbeeCred ?? "").trim();
+    const smsmasivosCredIn = String(req.body?.smsmasivosCred ?? "").trim();
+    const textbeeCred = clearTextbee ? null : (textbeeCredIn || cur.textbee_cred || null);
+    const smsmasivosCred = clearSmsmasivos ? null : (smsmasivosCredIn || cur.smsmasivos_cred || null);
+    const textbeeDeviceId = req.body?.textbeeDeviceId !== undefined ? (String(req.body.textbeeDeviceId || "").trim() || null) : cur.textbee_device_id;
+    const twilioSidIn = String(req.body?.twilioSid ?? "").trim();
+    const twilioCredIn = String(req.body?.twilioCred ?? "").trim();
+    const twilioVerifySidIn = String(req.body?.twilioVerifySid ?? "").trim();
+    const twilioFromIn = String(req.body?.twilioFromNumber ?? "").trim();
+    const twilioSid = req.body?.twilioSid !== undefined ? (twilioSidIn || null) : cur.twilio_sid;
+    const twilioCred = req.body?.twilioCred !== undefined ? (twilioCredIn || null) : cur.twilio_cred;
+    const twilioVerifySid = req.body?.twilioVerifySid !== undefined ? (twilioVerifySidIn || null) : cur.twilio_verify_sid;
+    const twilioFromNumber = req.body?.twilioFromNumber !== undefined ? (twilioFromIn || null) : cur.twilio_from_number;
+
+    await pool.query(
+      "INSERT INTO chofi_sms_provider_config(id, active_provider, textbee_cred, textbee_device_id, smsmasivos_cred, twilio_sid, twilio_cred, twilio_verify_sid, twilio_from_number, updated_at) VALUES(1, $1, $2, $3, $4, $5, $6, $7, $8, NOW()) ON CONFLICT (id) DO UPDATE SET active_provider = $1, textbee_cred = $2, textbee_device_id = $3, smsmasivos_cred = $4, twilio_sid = $5, twilio_cred = $6, twilio_verify_sid = $7, twilio_from_number = $8, updated_at = NOW()",
+      [activeProvider, textbeeCred, textbeeDeviceId, smsmasivosCred, twilioSid, twilioCred, twilioVerifySid, twilioFromNumber]
+    );
+    const updated = await loadSmsProviderConfig();
+    return res.json({ ok: true, ...buildSmsProviderSummary(updated) });
+  });
+
+  app.post("/api/admin/sms-provider/test", authenticate, requireAdmin, async (req, res) => {
+    const phone = normalizeMexicanPhone(req.body?.phone);
+    if (!phone) {
+      return res.status(400).json({ error: "Ingresa un número celular mexicano válido de 10 dígitos." });
+    }
+    try {
+      const sent = await dispatchChofiOtpSms(phone, 10);
+      return res.json({
+        ok: true,
+        provider: sent.provider,
+        message: "SMS OTP real enviado a " + phone + " vía " + sent.provider + "."
+      });
+    } catch (err: any) {
+      logger.error("admin_sms_provider_test_failed", { err, phone });
+      return res.status(502).json({
+        error: String(err?.message || ("No fue posible enviar el SMS OTP de prueba a " + phone + "."))
+      });
     }
   });
 
