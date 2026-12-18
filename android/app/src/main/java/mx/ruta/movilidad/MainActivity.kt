@@ -297,6 +297,9 @@ class MainActivity : AppCompatActivity() {
             )
         )
         setContentView(rootContainer)
+        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        rootContainer.keepScreenOn = true
+        webView.keepScreenOn = true
 
         window.statusBarColor = Color.parseColor("#0F172A")
         window.navigationBarColor = Color.parseColor("#FFFFFF")
@@ -527,7 +530,9 @@ action = RutaKeepAliveService.ACTION_START
 
 override fun onResume() {
 super.onResume()
+window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
 if (::webView.isInitialized) {
+    webView.keepScreenOn = true
 webView.resumeTimers()
 }
 }
