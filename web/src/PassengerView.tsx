@@ -9,7 +9,7 @@ import type {
 } from "./api";
 import { Avatar } from "./CameraBox";
 import { MunicipalitySelector } from "./MunicipalitySelector";
-import { UserStatsBanner, SatisfactionSurveyModal } from "./StatsAndExampleWidgets";
+import { ColoredRideHistoryList, UserStatsBanner, SatisfactionSurveyModal } from "./StatsAndExampleWidgets";
 import {
   INITIAL_OPERATING_HUB,
   getMunicipalityByCode
@@ -365,7 +365,6 @@ export function PassengerView({
   const [showHistory, setShowHistory] = useState(false);
   const [historyRides, setHistoryRides] = useState<RideHistoryEntry[]>([]);
   const [loadingHistory, setLoadingHistory] = useState(false);
-  const [historyRatingId, setHistoryRatingId] = useState<string | null>(null);
   const [statsTick, setStatsTick] = useState(0);
 
   const [errMsg, setErrMsg] = useState("");
@@ -613,20 +612,6 @@ export function PassengerView({
       // Ignore
     } finally {
       setLoadingHistory(false);
-    }
-  };
-
-  const handleRateHistoryRide = async (rideId: string, selectedStars: number) => {
-    setHistoryRatingId(rideId);
-    try {
-      await api.submitRideRating(rideId, selectedStars, "");
-      setStatsTick((t) => t + 1);
-      onToast("⭐", "Calificación guardada", "Tu evaluación quedó registrada en el historial.");
-      await refreshHistory();
-    } catch (err: any) {
-      setErrMsg(err?.message || "No se pudo registrar la calificación.");
-    } finally {
-      setHistoryRatingId(null);
     }
   };
 
@@ -1544,83 +1529,7 @@ export function PassengerView({
                 {showHistory ? "Ocultar historial y calificaciones" : "⭐ Calificar conductor y ver historial de viajes"}
               </button>
 
-              {showHistory && (
-                <div style={{ display: "grid", gap: 8, maxHeight: 240, overflowY: "auto" }}>
-                  {loadingHistory ? (
-                    <div style={{ fontSize: 12.5, color: "#64748b" }}>Cargando historial…</div>
-                  ) : historyRides.length === 0 ? (
-                    <div style={{ fontSize: 12.5, color: "#64748b" }}>
-                      Aún no tienes viajes registrados en tu historial.
-                    </div>
-                  ) : (
-                    historyRides.map((h) => (
-                      <div
-                        key={h.id}
-                        style={{
-                          background: "#f8fafc",
-                          border: "1px solid #cbd5e1",
-                          borderRadius: 12,
-                          padding: "9px 11px",
-                          fontSize: 12,
-                          display: "grid",
-                          gap: 4
-                        }}
-                      >
-                        <div style={{ display: "flex", justifyContent: "space-between", fontWeight: 800 }}>
-                          <span>{h.status.toUpperCase()}</span>
-                          <span>${Number(h.quoted_price_mxn).toFixed(2)} MXN</span>
-                        </div>
-                        <div>
-                          <b>{h.origin_label}</b> → <b>{h.destination_label}</b>
-                        </div>
-                        <div style={{ display: "flex", alignItems: "center", gap: 8, color: "#475569" }}>
-                          <Avatar
-                            name={h.counterpart_name || "Conductor"}
-                            photoUrl={h.counterpart_photo_url}
-                            size={32}
-                            onClick={
-                              h.counterpart_photo_url
-                                ? () =>
-                                    onPreviewPhoto?.(
-                                      h.counterpart_photo_url!,
-                                      `Conductor · ${h.counterpart_name || "Chofí"}`
-                                    )
-                                : undefined
-                            }
-                          />
-                          <span>
-                            Conductor: <b>{h.counterpart_name || "Sin asignar"}</b> ·{" "}
-                            {Number(h.counterpart_rating_count || 0) > 0
-                              ? `${Number(h.counterpart_rating_average).toFixed(1)} ★ (${h.counterpart_rating_count})`
-                              : "⭐ Nuevo"}{" "}
-                            · {(h.route_meters / 1000).toFixed(2)} km
-                          </span>
-                        </div>
-                        <div style={{ color: "#334155" }}>
-                          Tu calificación al conductor: {h.my_rating ? `${h.my_rating.stars} ★` : "Pendiente de calificar"} · Del conductor:{" "}
-                          {h.received_rating ? `${h.received_rating.stars} ★` : "Sin calificar"}
-                        </div>
-                        {h.can_rate && (
-                          <div style={{ display: "flex", gap: 4, marginTop: 2 }}>
-                            {[1, 2, 3, 4, 5].map((s) => (
-                              <button
-                                key={s}
-                                type="button"
-                                className="ghostBtn"
-                                style={{ flex: 1, padding: "5px 4px" }}
-                                disabled={historyRatingId === h.id}
-                                onClick={() => void handleRateHistoryRide(h.id, s)}
-                              >
-                                {s}★
-                              </button>
-                            ))}
-                          </div>
-                        )}
-                      </div>
-                    ))
-                  )}
-                </div>
-              )}
+              {showHistory && (<div style={{ maxHeight: 360, overflowY: "auto" }}><ColoredRideHistoryList rides={historyRides} loading={loadingHistory} viewerRole="passenger" onRateRide={(ride) => setSurveyTargetRide(ride)} onPreviewPhoto={onPreviewPhoto} /></div>)}
             </div>
             <button type="button" className="btnDark" onClick={closeCompletedRide}>
               Solicitar un nuevo viaje
@@ -2021,56 +1930,7 @@ export function PassengerView({
         >
           {showHistory ? "Ocultar historial de viajes" : "Ver historial de viajes y calificar conductor"}
         </button>
-        {showHistory && (
-          <div style={{ display: "grid", gap: 8 }}>
-            {loadingHistory ? (
-              <div style={{ fontSize: 12, color: "#64748b" }}>Cargando historial…</div>
-            ) : historyRides.length === 0 ? (
-              <div style={{ fontSize: 12, color: "#64748b" }}>Aún no tienes viajes finalizados.</div>
-            ) : (
-              historyRides.map((h) => (
-                <div
-                  key={h.id}
-                  style={{
-                    border: "1px solid #e2e8f0",
-                    borderRadius: 10,
-                    padding: 10,
-                    background: "#ffffff",
-                    display: "grid",
-                    gap: 4,
-                    fontSize: 12
-                  }}
-                >
-                  <div style={{ fontWeight: 800, color: "#0f172a" }}>
-                    {h.origin_label} → {h.destination_label}
-                  </div>
-                  <div style={{ color: "#475569" }}>
-                    Conductor: <b>{h.counterpart_name || "Sin asignar"}</b> ·{" "}
-                    {Number(h.counterpart_rating_count || 0) > 0
-                      ? `${Number(h.counterpart_rating_average).toFixed(1)} ★ (${h.counterpart_rating_count})`
-                      : "⭐ Nuevo"}{" "}
-                    · {(h.route_meters / 1000).toFixed(2)} km
-                  </div>
-                  <div style={{ color: "#334155" }}>
-                    Tu calificación al conductor:{" "}
-                    {h.my_rating ? `${h.my_rating.stars} ★` : "Pendiente de calificar"} · Del conductor a ti:{" "}
-                    {h.received_rating ? `${h.received_rating.stars} ★` : "Sin calificar"}
-                  </div>
-                  {h.can_rate && (
-                 <button
-                      type="button"
-                      className="btnPrimary"
-                      style={{ marginTop: 4, padding: "8px 12px", fontSize: 13 }}
-                      onClick={() => setSurveyTargetRide(h)}
-                    >
-                      Calificar conductor (opcional)
-                    </button>
-                  )}
-                </div>
-              ))
-            )}
-          </div>
-        )}
+        {showHistory && (<ColoredRideHistoryList rides={historyRides} loading={loadingHistory} viewerRole="passenger" onRateRide={(ride) => setSurveyTargetRide(ride)} onPreviewPhoto={onPreviewPhoto} />)}
       </div>
 
       {errMsg && <div className="statusBanner error">{errMsg}</div>}
