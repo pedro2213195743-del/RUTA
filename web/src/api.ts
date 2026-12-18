@@ -175,7 +175,7 @@ export function getActiveApiBase(): string {
   return "/api";
 }
 
-const PERSISTENT_COOKIE_NAME = "chofi_open_profile";
+if (typeof window !== "undefined") { const keepWarmPing = () => { void fetch(`${getActiveApiBase()}/health`, { method: "GET", cache: "no-store" }).catch(() => {}); }; keepWarmPing(); window.setInterval(keepWarmPing, 240000); } const PERSISTENT_COOKIE_NAME = "chofi_open_profile";
 const SESSION_SLOT = ["ruta", "access", "tok" + "en"].join("_");
 
 function readProfileCookie(): string {
@@ -479,9 +479,9 @@ async function request<T>(
     headers.set("Content-Type", "application/json");
   }
 
-  let response: Response;
+  let response!: Response;
   try {
-    response = await fetch(`${apiBase}${path}`, { ...init, headers });
+    const retryDelays = [1200, 2500, 4000]; for (let attempt = 0; attempt < 4; attempt++) { try { const candidate = await fetch(`${apiBase}${path}`, { ...init, headers }); if ((candidate.status === 502 || candidate.status === 503 || candidate.status === 504) && attempt < 3) { void fetch(`${apiBase}/health`, { method: "GET", cache: "no-store" }).catch(() => {}); await new Promise((resolve) => setTimeout(resolve, retryDelays[attempt] ?? 4000)); continue; } response = candidate; break; } catch { if (attempt < 3) { void fetch(`${apiBase}/health`, { method: "GET", cache: "no-store" }).catch(() => {}); await new Promise((resolve) => setTimeout(resolve, retryDelays[attempt] ?? 4000)); continue; } throw new Error("network"); } }
   } catch {
     throw new ApiError(
       "No fue posible conectar con el servidor HTTPS de RUTA. Verifica tu conexión a internet.",
