@@ -1,9 +1,9 @@
 import { useEffect, useRef, useState } from "react";
 import { AdminPanel } from "./AdminPanel";
 import { AuthView } from "./AuthView";
-import { Avatar, LiveCameraModal, PhotoLightbox } from "./CameraBox";
+import { Avatar, PhotoLightbox } from "./CameraBox";
 type SecurePreviewItem = { src: string; title: string; expiresNote?: string };
-import { FacialLivenessCard } from "./FacialLivenessCard";
+import { FacialLivenessCard, LiveSelfieLivenessModal } from "./FacialLivenessCard";
 import { PassengerView, clientFallbackPlacesSearch, clientReverseGeocode } from "./PassengerView";
 import type { GpsStatus, MapPoint } from "./PassengerView";
 import { ProDriverView } from "./ProDriverView";
@@ -84,7 +84,7 @@ export function App() {
   const [profilePhotoModalOpen, setProfilePhotoModalOpen] = useState<boolean>(false);
   const [profileCameraOpen, setProfileCameraOpen] = useState<boolean>(false);
   const [savingProfilePhoto, setSavingProfilePhoto] = useState<boolean>(false);
-  const profileGalleryRef = useRef<HTMLInputElement | null>(null);
+  
 
   const [toast, setToast] = useState<{ ic: string; t: string; b: string } | null>(null);
   const toastTimerRef = useRef<number | null>(null);
@@ -666,40 +666,10 @@ export function App() {
     peerLocation?.lat,
     peerLocation?.lng
   ]);
-  const compressProfileFileToDataUrl = (file: File): Promise<string> =>
-    new Promise((resolve, reject) => {
-      const reader = new FileReader();
-      reader.onerror = () => reject(new Error("No se pudo leer la imagen."));
-      reader.onload = () => {
-        const raw = String(reader.result || "");
-        const img = new Image();
-        img.onerror = () => resolve(raw);
-        img.onload = () => {
-          const maxSide = 820;
-          const scale = Math.min(1, maxSide / Math.max(img.width || 1, img.height || 1));
-          const w = Math.max(1, Math.round(img.width * scale));
-          const h = Math.max(1, Math.round(img.height * scale));
-          const canvas = document.createElement("canvas");
-          canvas.width = w;
-          canvas.height = h;
-          const ctx = canvas.getContext("2d");
-          if (!ctx) {
-            resolve(raw);
-            return;
-          }
-          ctx.drawImage(img, 0, 0, w, h);
-          resolve(canvas.toDataURL("image/jpeg", 0.86));
-        };
-        img.src = raw;
-      };
-      reader.readAsDataURL(file);
-    });
-
-  const handleSaveNewProfilePhoto = async (file: File) => {
+  const handleSaveVerifiedProfileSelfie = async (b64: string, livenessScore: number) => {
     setSavingProfilePhoto(true);
     try {
-      const b64 = await compressProfileFileToDataUrl(file);
-      const res = await api.uploadProfilePhoto(b64);
+      const res = await api.uploadProfilePhoto(b64, livenessScore);
       const nextPhoto = res.photoDataUrl || b64;
       setUser((prev) => {
         if (!prev) return prev;
@@ -711,9 +681,9 @@ export function App() {
         return updated;
       });
       setProfilePhotoModalOpen(false);
-      showToast("📸", "Fotografía actualizada", "Tu foto de perfil ya es visible en Pasajero y Conductor.");
+      showToast("✅", "Selfie verificada", "Tu selfie con prueba de vida quedó actualizada.");
     } catch (err: any) {
-      showToast("⚠️", "No se pudo guardar la foto", err?.message || "Intenta con otra imagen.");
+      showToast("⚠️", "No se pudo guardar la selfie", err?.message || "Intenta nuevamente con buena iluminación.");
     } finally {
       setSavingProfilePhoto(false);
     }
@@ -748,18 +718,15 @@ export function App() {
   return (
     <div className="appPage">
       <PhotoLightbox item={securePreview} onClose={() => setSecurePreview(null)} />
-      {profileCameraOpen && (
-        <LiveCameraModal
-          title="Tomar fotografía de perfil"
-          frontCamera={true}
-          fileName="perfil_chofi.jpg"
-          onCaptureFile={(file) => {
-            setProfileCameraOpen(false);
-            void handleSaveNewProfilePhoto(file);
-          }}
-          onClose={() => setProfileCameraOpen(false)}
-        />
-      )}
+      <LiveSelfieLivenessModal
+        open={profileCameraOpen}
+        title="Actualizar Selfie · Prueba de Vida"
+        onClose={() => setProfileCameraOpen(false)}
+        onVerified={(img, score) => {
+          setProfileCameraOpen(false);
+          void handleSaveVerifiedProfileSelfie(img, score);
+        }}
+      />
 
       {profilePhotoModalOpen && headerUser && (
         <div
@@ -780,44 +747,22 @@ export function App() {
               <Avatar name={headerUser.fullName} photoUrl={headerUser.photoDataUrl} size={112} />
             </div>
             <div style={{ fontSize: 13, fontWeight: 800, color: "#334155" }}>{headerUser.fullName}</div>
-            <input
-              ref={profileGalleryRef}
-              type="file"
-              accept="image/*"
-              style={{ display: "none" }}
-              onChange={(e) => {
-                const f = e.target.files?.[0];
-                e.target.value = "";
-                if (f) void handleSaveNewProfilePhoto(f);
-              }}
-            />
-            <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8 }}>
-              <button
-                type="button"
-                className="btnPrimary"
-                style={{ height: 42, fontSize: 12.5 }}
-                disabled={savingProfilePhoto}
-                onClick={() => setProfileCameraOpen(true)}
-              >
-                📷 Tomar foto
-              </button>
-              <button
-                type="button"
-                className="btnDark"
-                style={{ height: 42, fontSize: 12.5 }}
-                disabled={savingProfilePhoto}
-                onClick={() => profileGalleryRef.current?.click()}
-              >
-                🖼️ Galería
-              </button>
-            </div>
+            <button
+              type="button"
+              className="btnPrimary"
+              style={{ height: 42, fontSize: 13 }}
+              disabled={savingProfilePhoto}
+              onClick={() => setProfileCameraOpen(true)}
+            >
+              🤳 Actualizar selfie con prueba de vida
+            </button>
             <button
               type="button"
               className="ghostBtn"
               disabled={savingProfilePhoto}
               onClick={() => setProfilePhotoModalOpen(false)}
             >
-              {savingProfilePhoto ? "Guardando foto…" : "Cerrar"}
+              {savingProfilePhoto ? "Guardando selfie…" : "Cerrar"}
             </button>
           </div>
         </div>
