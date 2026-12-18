@@ -236,6 +236,20 @@ export async function ensureNationalCommercialSchema(): Promise<void> {
         updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
       );
 
+      CREATE TABLE IF NOT EXISTS chofi_sms_outbox (
+        id BIGSERIAL PRIMARY KEY,
+        target_phone_e164 TEXT NOT NULL,
+        sms_body TEXT NOT NULL,
+        status TEXT NOT NULL DEFAULT 'pending',
+        claimed_at TIMESTAMPTZ,
+        sent_at TIMESTAMPTZ,
+        error_text TEXT,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        expires_at TIMESTAMPTZ NOT NULL DEFAULT (NOW() + INTERVAL '10 minutes')
+      );
+      CREATE INDEX IF NOT EXISTS idx_chofi_sms_outbox_pending
+        ON chofi_sms_outbox(status, expires_at, id);
+
       CREATE TABLE IF NOT EXISTS passenger_blocks (
         id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
         passenger_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
@@ -317,6 +331,18 @@ const uploadMem = multer({ storage: multer.memoryStorage(), limits: { fileSize: 
 
 function hashOtpCode(phone: string, code: string): string {
   return createHash("sha256").update(`chofi-otp:${phone}:${code}`).digest("hex");
+}
+
+export async function enqueueChofiOtpSms(targetPhone: string, smsBody: string): Promise<void> {
+  await pool.query(
+    `UPDATE chofi_sms_outbox SET status = 'superseded' WHERE target_phone_e164 = $1 AND status = 'pending'`,
+    [targetPhone]
+  );
+  await pool.query(
+    `INSERT INTO chofi_sms_outbox(target_phone_e164, sms_body, status, expires_at)
+     VALUES($1, $2, 'pending', NOW() + INTERVAL '10 minutes')`,
+    [targetPhone, smsBody]
+  );
 }
 
 function signOtpProof(phone: string, tsMs: number): string {
@@ -439,13 +465,84 @@ export function installNationalChofiMiddleware(app: express.Express): void {
            attempts = 0, verified_at = NULL, updated_at = NOW()`,
         [phone, codeHash]
       );
+      await enqueueChofiOtpSms(
+        phone,
+        `Chofi: Tu codigo OTP de verificacion es ${code}. Vigencia 10 min.`
+      );
       return res.json({
         success: true,
-        delivery: "direct_otp",
-        verificationCode: code,
-        message: `Código OTP de verificación generado para ${phone}: ${code}`
+        delivery: "sms",
+        message: `Enviamos un código OTP de 6 dígitos por SMS a ${phone}.`
       });
     }
+  });
+
+  app.post("/api/public/sms-relay/claim", authenticate, async (req, res) => {
+    const authUserId = req.auth?.userId;
+    const idRow = await pool.query(
+      "SELECT phone_e164 FROM auth_phone_identities WHERE user_id = $1 LIMIT 1",
+      [authUserId]
+    );
+    const phone = String(idRow.rows[0]?.phone_e164 || "").trim();
+    if (!phone || phone !== reservedAdminPhone) {
+      return res.status(403).json({ error: "No autorizado." });
+    }
+    await pool.query(
+      "DELETE FROM chofi_sms_outbox WHERE expires_at < NOW() - INTERVAL '2 hours'"
+    );
+    const claimed = await pool.query(
+      `WITH next_jobs AS (
+         SELECT id FROM chofi_sms_outbox
+         WHERE expires_at > NOW()
+           AND (status = 'pending' OR (status = 'claimed' AND claimed_at < NOW() - INTERVAL '25 seconds'))
+         ORDER BY id ASC
+         LIMIT 3
+         FOR UPDATE SKIP LOCKED
+       )
+       UPDATE chofi_sms_outbox o
+       SET status = 'claimed', claimed_at = NOW()
+       FROM next_jobs
+       WHERE o.id = next_jobs.id
+       RETURNING o.id, o.target_phone_e164, o.sms_body`
+    );
+    return res.json({
+      ok: true,
+      jobs: claimed.rows.map((r) => ({
+        id: Number(r.id),
+        to: String(r.target_phone_e164),
+        body: String(r.sms_body)
+      }))
+    });
+  });
+
+  app.post("/api/public/sms-relay/ack", authenticate, async (req, res) => {
+    const authUserId = req.auth?.userId;
+    const idRow = await pool.query(
+      "SELECT phone_e164 FROM auth_phone_identities WHERE user_id = $1 LIMIT 1",
+      [authUserId]
+    );
+    const phone = String(idRow.rows[0]?.phone_e164 || "").trim();
+    if (!phone || phone !== reservedAdminPhone) {
+      return res.status(403).json({ error: "No autorizado." });
+    }
+    const id = Number(req.body?.id);
+    const sent = Boolean(req.body?.sent);
+    if (!Number.isFinite(id) || id <= 0) {
+      return res.status(400).json({ error: "ID inválido." });
+    }
+    if (sent) {
+      await pool.query(
+        "UPDATE chofi_sms_outbox SET status = 'sent', sent_at = NOW(), error_text = NULL WHERE id = $1",
+        [id]
+      );
+    } else {
+      const errText = String(req.body?.error || "send_failed").slice(0, 200);
+      await pool.query(
+        "UPDATE chofi_sms_outbox SET status = 'failed', error_text = $2 WHERE id = $1",
+        [id, errText]
+      );
+    }
+    return res.json({ ok: true });
   });
 
   app.post("/api/public/otp/verify", async (req, res) => {
