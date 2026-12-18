@@ -41,6 +41,14 @@ export async function ensureRatingsAndPinSchema(): Promise<void> {
 
       CREATE UNIQUE INDEX IF NOT EXISTS uq_ride_ratings_ride_rater_role
         ON ride_ratings (ride_id, rater_id, COALESCE(rater_role, 'passenger'));
+
+      CREATE TABLE IF NOT EXISTS ride_rating_dismissals (
+        ride_id UUID NOT NULL REFERENCES rides(id) ON DELETE CASCADE,
+        user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        rater_role VARCHAR(20) NOT NULL,
+        dismissed_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        PRIMARY KEY (ride_id, user_id, rater_role)
+      );
     `);
     logger.info("chofi_ratings_and_pin_schema_ready");
   } catch (err) {
@@ -119,6 +127,12 @@ export function installRatingsAndPinRoutes(app: express.Express): void {
                    WHERE rr.ride_id = r.id
                      AND rr.rater_id = $1
                      AND COALESCE(rr.rater_role, 'passenger') = 'passenger'
+                )
+                AND NOT EXISTS (
+                  SELECT 1 FROM ride_rating_dismissals rrd
+                   WHERE rrd.ride_id = r.id
+                     AND rrd.user_id = $1
+                     AND rrd.rater_role = 'passenger'
                 )
               )
             )
@@ -257,6 +271,12 @@ export function installRatingsAndPinRoutes(app: express.Express): void {
                    WHERE rr.ride_id = r.id
                      AND rr.rater_id = $1
                      AND COALESCE(rr.rater_role, 'driver') = 'driver'
+                )
+                AND NOT EXISTS (
+                  SELECT 1 FROM ride_rating_dismissals rrd
+                   WHERE rrd.ride_id = r.id
+                     AND rrd.user_id = $1
+                     AND rrd.rater_role = 'driver'
                 )
               )
             )
@@ -562,6 +582,28 @@ export function installRatingsAndPinRoutes(app: express.Express): void {
     } catch (err) {
       logger.error("ride_rating_get_failed", { err });
       return res.status(500).json({ error: "No fue posible consultar las calificaciones del viaje." });
+    }
+  });
+
+  app.post("/api/rides/:id/ratings/dismiss", authenticate, async (req, res) => {
+    const rideId = String(req.params.id || "");
+    if (!isUuid(rideId)) {
+      return res.status(400).json({ error: "Identificador de viaje inválido." });
+    }
+    const userId = req.auth!.userId;
+    const raterRole = req.auth?.role === "driver" ? "driver" : "passenger";
+    try {
+      await pool.query(
+        `INSERT INTO ride_rating_dismissals (ride_id, user_id, rater_role, dismissed_at)
+         VALUES ($1, $2, $3, NOW())
+         ON CONFLICT (ride_id, user_id, rater_role)
+         DO UPDATE SET dismissed_at = NOW()`,
+        [rideId, userId, raterRole]
+      );
+      return res.json({ ok: true, dismissed: true });
+    } catch (err) {
+      logger.error("ride_rating_dismiss_failed", { err });
+      return res.status(500).json({ error: "No fue posible omitir la encuesta del viaje." });
     }
   });
 }
