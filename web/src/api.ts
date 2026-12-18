@@ -1055,6 +1055,29 @@ export const api = {
   listDriverSanctions: (id: string) =>
     request<{ sanctions: any[] }>(`/admin/drivers/drivers/${id}/sanctions`),
 
+  adminGetSmsProvider: () =>
+    request<{
+      activeProvider: string;
+      textbeeConfigured: boolean;
+      textbeeDeviceId: string | null;
+      smsmasivosConfigured: boolean;
+      customTwilioConfigured: boolean;
+      twilioFromNumber: string | null;
+      envTwilioConfigured: boolean;
+    }>("/admin/sms-provider"),
+
+  adminSaveSmsProvider: (payload: Record<string, any>) =>
+    request<any>("/admin/sms-provider", {
+      method: "POST",
+      body: JSON.stringify(payload)
+    }),
+
+  adminTestSmsProvider: (phone: string) =>
+    request<any>("/admin/sms-provider/test", {
+      method: "POST",
+      body: JSON.stringify({ phone })
+    }),
+
   adminSecurityIncidents: () =>
     request<{ incidents: any[] }>("/admin/security/incidents"),
 
