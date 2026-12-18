@@ -1,4 +1,5 @@
 import { Avatar } from "./CameraBox";
+import { LiveSelfieLivenessModal } from "./FacialLivenessCard";
 import { useEffect, useRef, useState } from "react";
 import {
   api,
@@ -16,7 +17,7 @@ import {
 import { normalizeMexicanPhone } from "./utils";
 
 type PublicRoleTab = "signup_passenger" | "signup_driver";
-type ActivePhotoTarget = "selfie" | "ine_front" | "ine_back" | "car_plate" | null;
+type ActivePhotoTarget = "ine_front" | "ine_back" | "car_plate" | null;
 
 const RESERVED_ADMIN_PHONE = "+522213195743";
 const K_ACC = ["access", "Tok" + "en"].join("");
@@ -56,11 +57,12 @@ export function AuthView({
 
   const [cameraTarget, setCameraTarget] = useState<ActivePhotoTarget>(null);
   const [selfieBase64, setSelfieBase64] = useState("");
+  const [selfieLivenessScore, setSelfieLivenessScore] = useState<number>(0);
+  const [selfieLivenessOpen, setSelfieLivenessOpen] = useState<boolean>(false);
   const [ineFrontBase64, setIneFrontBase64] = useState("");
   const [ineBackBase64, setIneBackBase64] = useState("");
   const [carPlateBase64, setCarPlateBase64] = useState("");
 
-  const selfieGalleryRef = useRef<HTMLInputElement | null>(null);
   const ineFrontGalleryRef = useRef<HTMLInputElement | null>(null);
   const ineBackGalleryRef = useRef<HTMLInputElement | null>(null);
   const carPlateGalleryRef = useRef<HTMLInputElement | null>(null);
@@ -331,8 +333,8 @@ export function AuthView({
         setErrMsg("Primero verifica tu número telefónico una única vez con el código OTP.");
         return;
       }
-      if (!effectiveSelfie) {
-        setErrMsg("Toma una fotografía de perfil o elígela desde tu galería.");
+      if (!effectiveSelfie || selfieLivenessScore < 65) {
+        setErrMsg("Toma tu selfie en vivo con la cámara frontal y supera la prueba de vida.");
         return;
       }
       if (!privacyAccepted) {
@@ -364,7 +366,7 @@ export function AuthView({
           otpProof,
           privacyAccepted: hasSavedBase ? true : privacyAccepted,
           selfieBase64: effectiveSelfie || undefined,
-          livenessScore: 100,
+          livenessScore: hasSavedBase ? 100 : selfieLivenessScore,
           ...(selectedRole === "driver"
             ? {
                 ineFrontBase64: ineFrontBase64 || undefined,
@@ -602,25 +604,33 @@ export function AuthView({
     publicTab === "signup_driver" ? hasSavedDriver : hasSavedPassenger;
 
   const cameraModalTitle =
-    cameraTarget === "selfie"
-      ? "Tomar Fotografía de Perfil"
-      : cameraTarget === "ine_front"
-        ? "Tomar Fotografía INE · Frente"
-        : cameraTarget === "ine_back"
-          ? "Tomar Fotografía INE · Reverso"
-          : "Tomar Fotografía Frontal del Vehículo con Placa";
+    cameraTarget === "ine_front"
+      ? "Tomar Fotografía INE · Frente"
+      : cameraTarget === "ine_back"
+        ? "Tomar Fotografía INE · Reverso"
+        : "Tomar Fotografía Frontal del Vehículo con Placa";
 
   return (
     <div className="card" style={{ display: "grid", gap: 12 }}>
+      <LiveSelfieLivenessModal
+        open={selfieLivenessOpen}
+        title="Selfie en Vivo · Prueba de Vida"
+        onClose={() => setSelfieLivenessOpen(false)}
+        onVerified={(img, score) => {
+          setSelfieBase64(img);
+          setSelfieLivenessScore(score);
+          setSelfieLivenessOpen(false);
+        }}
+      />
+
       <QuickPhotoCaptureModal
         open={cameraTarget !== null}
         title={cameraModalTitle}
-        defaultFront={cameraTarget === "selfie"}
-        aspectMode={cameraTarget === "selfie" ? "square" : "card"}
+        defaultFront={false}
+        aspectMode="card"
         onClose={() => setCameraTarget(null)}
         onCaptured={(imageBase64) => {
-          if (cameraTarget === "selfie") setSelfieBase64(imageBase64);
-          else if (cameraTarget === "ine_front") setIneFrontBase64(imageBase64);
+          if (cameraTarget === "ine_front") setIneFrontBase64(imageBase64);
           else if (cameraTarget === "ine_back") setIneBackBase64(imageBase64);
           else if (cameraTarget === "car_plate") setCarPlateBase64(imageBase64);
           setCameraTarget(null);
@@ -827,31 +837,19 @@ size={42}
 
         <div
           style={{
-            background: selfieBase64 ? "#ecfdf5" : "#f8fafc",
-            border: `1.5px solid ${selfieBase64 ? "#10b981" : "#cbd5e1"}`,
+            background: selfieBase64 && selfieLivenessScore >= 65 ? "#ecfdf5" : "#f8fafc",
+            border: `1.5px solid ${selfieBase64 && selfieLivenessScore >= 65 ? "#10b981" : "#cbd5e1"}`,
             borderRadius: 13,
             padding: "10px 11px",
             display: "grid",
             gap: 8
           }}
         >
-          <input
-            ref={selfieGalleryRef}
-            type="file"
-            accept="image/*"
-            style={{ display: "none" }}
-            onChange={async (e) => {
-              const f = e.target.files?.[0];
-              if (f) setSelfieBase64(await fileToOptimizedJpegDataUrl(f));
-              e.target.value = "";
-            }}
-          />
-
           <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
             {selfieBase64 ? (
               <img
                 src={selfieBase64}
-                alt="Fotografía de perfil"
+                alt="Selfie verificada"
                 style={{
                   width: 50,
                   height: 50,
@@ -866,19 +864,38 @@ size={42}
                 className="avatarCircle"
                 style={{ width: 46, height: 46, fontSize: 20, flexShrink: 0 }}
               >
-                📷
+                🤳
               </div>
             )}
             <div style={{ minWidth: 0 }}>
               <div style={{ fontSize: 12.5, fontWeight: 900, color: "#0f172a" }}>
-                3. Fotografía de perfil *
+                3. Fotografía selfie con prueba de vida *
               </div>
               <div style={{ fontSize: 11.5, color: "#475569" }}>
-                {selfieBase64
-                  ? "✅ Fotografía lista para guardarse permanentemente"
-                  : "Toma una foto al instante o súbela desde tu galería"}
+                {selfieBase64 && selfieLivenessScore >= 65
+                  ? "✅ Selfie en vivo verificada con prueba de vida"
+                  : "Únicamente por selfie en vivo con prueba de vida"}
               </div>
             </div>
+          </div>
+
+          <button
+            type="button"
+            className="ghostBtn"
+            style={{
+              width: "100%",
+              background: "#0f172a",
+              color: "#ffffff",
+              borderColor: "#0f172a",
+              padding: "10px 12px"
+            }}
+            onClick={() => setSelfieLivenessOpen(true)}
+          >
+            {selfieBase64 && selfieLivenessScore >= 65
+              ? "🤳 Repetir selfie con prueba de vida"
+              : "🤳 Tomar selfie con prueba de vida"}
+          </button>
+        </div>
           </div>
 
           <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8 }}>
