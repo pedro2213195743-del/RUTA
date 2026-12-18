@@ -454,95 +454,18 @@ export function installNationalChofiMiddleware(app: express.Express): void {
         delivery: "sms",
         message: `Enviamos un código OTP por SMS a ${phone}.`
       });
-    } catch {
-      const code = String(randomInt(100000, 1000000));
-      const codeHash = hashOtpCode(phone, code);
-      await pool.query(
-        `INSERT INTO public_otp_challenges(phone_e164, code_hash, expires_at, attempts, verified_at, updated_at)
-         VALUES($1, $2, NOW() + INTERVAL '10 minutes', 0, NULL, NOW())
-         ON CONFLICT (phone_e164) DO UPDATE SET
-           code_hash = $2, expires_at = NOW() + INTERVAL '10 minutes',
-           attempts = 0, verified_at = NULL, updated_at = NOW()`,
-        [phone, codeHash]
-      );
-      await enqueueChofiOtpSms(
-        phone,
-        `Chofi: Tu codigo OTP de verificacion es ${code}. Vigencia 10 min.`
-      );
-      return res.json({
-        success: true,
-        delivery: "sms",
-        message: `Enviamos un código OTP de 6 dígitos por SMS a ${phone}.`
+    } catch (err: any) {
+      logger.error("public_otp_sms_send_failed", { err, phone });
+      const rawMsg = String(err?.message || "").toLowerCase();
+      if (rawMsg.includes("trial") || rawMsg.includes("verified tester") || rawMsg.includes("unverified")) {
+        return res.status(502).json({
+          error: `No se pudo enviar el SMS a ${phone} porque el servicio SMS de Twilio está en modo de prueba (Trial) y solo envía SMS a números verificados. Activa la cuenta completa en Twilio o verifica ese número en Twilio Console.`
+        });
+      }
+      return res.status(502).json({
+        error: `No fue posible enviar el código OTP por SMS al número ${phone}.`
       });
     }
-  });
-
-  app.post("/api/public/sms-relay/claim", authenticate, async (req, res) => {
-    const authUserId = req.auth?.userId;
-    const idRow = await pool.query(
-      "SELECT phone_e164 FROM auth_phone_identities WHERE user_id = $1 LIMIT 1",
-      [authUserId]
-    );
-    const phone = String(idRow.rows[0]?.phone_e164 || "").trim();
-    if (!phone || phone !== reservedAdminPhone) {
-      return res.status(403).json({ error: "No autorizado." });
-    }
-    await pool.query(
-      "DELETE FROM chofi_sms_outbox WHERE expires_at < NOW() - INTERVAL '2 hours'"
-    );
-    const claimed = await pool.query(
-      `WITH next_jobs AS (
-         SELECT id FROM chofi_sms_outbox
-         WHERE expires_at > NOW()
-           AND (status = 'pending' OR (status = 'claimed' AND claimed_at < NOW() - INTERVAL '25 seconds'))
-         ORDER BY id ASC
-         LIMIT 3
-         FOR UPDATE SKIP LOCKED
-       )
-       UPDATE chofi_sms_outbox o
-       SET status = 'claimed', claimed_at = NOW()
-       FROM next_jobs
-       WHERE o.id = next_jobs.id
-       RETURNING o.id, o.target_phone_e164, o.sms_body`
-    );
-    return res.json({
-      ok: true,
-      jobs: claimed.rows.map((r) => ({
-        id: Number(r.id),
-        to: String(r.target_phone_e164),
-        body: String(r.sms_body)
-      }))
-    });
-  });
-
-  app.post("/api/public/sms-relay/ack", authenticate, async (req, res) => {
-    const authUserId = req.auth?.userId;
-    const idRow = await pool.query(
-      "SELECT phone_e164 FROM auth_phone_identities WHERE user_id = $1 LIMIT 1",
-      [authUserId]
-    );
-    const phone = String(idRow.rows[0]?.phone_e164 || "").trim();
-    if (!phone || phone !== reservedAdminPhone) {
-      return res.status(403).json({ error: "No autorizado." });
-    }
-    const id = Number(req.body?.id);
-    const sent = Boolean(req.body?.sent);
-    if (!Number.isFinite(id) || id <= 0) {
-      return res.status(400).json({ error: "ID inválido." });
-    }
-    if (sent) {
-      await pool.query(
-        "UPDATE chofi_sms_outbox SET status = 'sent', sent_at = NOW(), error_text = NULL WHERE id = $1",
-        [id]
-      );
-    } else {
-      const errText = String(req.body?.error || "send_failed").slice(0, 200);
-      await pool.query(
-        "UPDATE chofi_sms_outbox SET status = 'failed', error_text = $2 WHERE id = $1",
-        [id, errText]
-      );
-    }
-    return res.json({ ok: true });
   });
 
   app.post("/api/public/otp/verify", async (req, res) => {
