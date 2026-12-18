@@ -579,10 +579,10 @@ const verifiedMaps = createVerifiedMapsApi({
 
 export const api = {
   getMe: () => request<{ user: AuthenticatedUser }>("/auth/me"),
-  uploadProfilePhoto: (imageBase64: string) =>
+  uploadProfilePhoto: (imageBase64: string, livenessScore: number) =>
     request<{ success: boolean; photoDataUrl: string }>("/auth/profile-photo", {
       method: "POST",
-      body: JSON.stringify({ imageBase64 })
+      body: JSON.stringify({ imageBase64, livenessScore })
     }),
 
   resumeRegistered: (phone: string, role: "passenger" | "driver") =>
