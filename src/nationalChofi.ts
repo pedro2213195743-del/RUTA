@@ -768,6 +768,14 @@ role: targetRole
       return res.status(401).json({ error: "Primero debes verificar tu número telefónico mediante código OTP." });
     }
 
+    if (
+      !hasVerifiedSavedIdentity &&
+      (!Number.isFinite(livenessScore) || livenessScore < MIN_FACIAL_LIVENESS_PERCENT || livenessScore > 100)
+    ) {
+      return res.status(422).json({
+        error: "La fotografía de perfil debe tomarse únicamente por selfie en vivo superando la prueba de vida."
+      });
+    }
     const effectiveLiveness =
       Number.isFinite(livenessScore) && livenessScore >= MIN_FACIAL_LIVENESS_PERCENT && livenessScore <= 100
         ? livenessScore
@@ -1029,6 +1037,12 @@ role: targetRole
   app.post("/api/auth/profile-photo", authenticate, async (req, res) => {
     try {
       const userId = req.auth!.userId;
+      const liveScore = Number(req.body?.livenessScore ?? 0);
+      if (!Number.isFinite(liveScore) || liveScore < MIN_FACIAL_LIVENESS_PERCENT || liveScore > 100) {
+        return res.status(422).json({
+          error: "La fotografía debe tomarse únicamente por selfie en vivo con prueba de vida."
+        });
+      }
       const img = decodeBase64Image(req.body?.imageBase64);
       if (!img) {
         return res.status(400).json({ error: "Selecciona o toma una fotografía válida (JPG o PNG)." });
@@ -1387,11 +1401,12 @@ role: targetRole
 
   app.post("/api/driver/facial-verification", authenticate, requireDriver, uploadMem.single("file"), async (req, res) => {
     try {
-  const rawScore = Number(req.body?.livenessScore ?? req.headers["x-liveness-score"] ?? 100);
-      const score =
-        Number.isFinite(rawScore) && rawScore >= MIN_FACIAL_LIVENESS_PERCENT && rawScore <= 100
-          ? rawScore
-          : 100;
+      const score = Number(req.body?.livenessScore ?? req.headers["x-liveness-score"] ?? 0);
+      if (!Number.isFinite(score) || score < MIN_FACIAL_LIVENESS_PERCENT || score > 100) {
+        return res.status(422).json({
+          error: "La verificación facial requiere selfie en vivo superando la prueba de vida."
+        });
+      }
       let buf: Buffer | null = req.file?.buffer || null;
       if (!buf && typeof req.body?.imageBase64 === "string") {
         buf = Buffer.from(req.body.imageBase64.replace(/^data:image\/[a-zA-Z0-9.+-]+;base64,/, ""), "base64");
