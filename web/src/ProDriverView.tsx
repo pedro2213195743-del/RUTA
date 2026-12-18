@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { api, getAccessToken } from "./api";
 import type { AuthenticatedUser, DocumentItem, DriverStatus, RideHistoryEntry } from "./api";
 import { Avatar, IneUploadSlot, LiveCameraModal } from "./CameraBox";
-import { BlockPassengerModal, DriverCarPlateDossierCard, UserStatsBanner } from "./StatsAndExampleWidgets";
+import { BlockPassengerModal, DriverCarPlateDossierCard, SatisfactionSurveyModal, UserStatsBanner } from "./StatsAndExampleWidgets";
 import { MunicipalitySelector } from "./MunicipalitySelector";
 import { INITIAL_OPERATING_HUB } from "./municipalitiesCatalog";
 import type { CoverageMunicipality } from "./municipalitiesCatalog";
@@ -79,8 +79,6 @@ export function ProDriverView({
   const [sendingChat, setSendingChat] = useState(false);
 
   const [completedRideForRating, setCompletedRideForRating] = useState<any | null>(null);
-  const [stars, setStars] = useState(5);
-  const [ratingComment, setRatingComment] = useState("");
   const [submittingRating, setSubmittingRating] = useState(false);
 
   const [blockTarget, setBlockTarget] = useState<{ rideId: string; passengerName: string } | null>(null);
@@ -467,15 +465,23 @@ export function ProDriverView({
     }
   };
 
-  const handleSubmitPassengerRating = async () => {
+  const handleDismissDriverSurvey = () => {
+    const rideId = completedRideForRating?.id;
+    if (rideId) {
+      dismissedRatingIdsRef.current.add(rideId);
+      void api.dismissRideRating(rideId).catch(() => {});
+    }
+    setCompletedRideForRating(null);
+  };
+
+  const handleSubmitPassengerRating = async (chosenStars: number, chosenComment: string) => {
     if (!completedRideForRating?.id) return;
     setSubmittingRating(true);
     try {
-      await api.submitRideRating(completedRideForRating.id, stars, ratingComment.trim());
+      await api.submitRideRating(completedRideForRating.id, chosenStars, chosenComment);
       dismissedRatingIdsRef.current.add(completedRideForRating.id);
       setCompletedRideForRating(null);
       setStatsTick((prev) => prev + 1);
-      setRatingComment("");
       if (showHistory) void refreshHistory();
       onToast("⭐", "Evaluación guardada", "Listo para recibir nuevos viajes.");
     } catch (err: any) {
@@ -612,6 +618,30 @@ export function ProDriverView({
         </button>
       </div>
 
+      <SatisfactionSurveyModal
+        open={Boolean(completedRideForRating)}
+        rideKey={completedRideForRating?.id || null}
+        targetRole="passenger"
+        personName={completedRideForRating?.passenger_name || completedRideForRating?.counterpart_name || "Pasajero Chofí"}
+        personPhotoUrl={completedRideForRating?.passenger_photo_url || completedRideForRating?.counterpart_photo_url || null}
+        personRatingAverage={Number(completedRideForRating?.passenger_rating_average ?? completedRideForRating?.counterpart_rating_average ?? 0)}
+        personRatingCount={Number(completedRideForRating?.passenger_rating_count ?? completedRideForRating?.counterpart_rating_count ?? 0)}
+        fareMxn={completedRideForRating?.quoted_price_mxn != null ? Number(completedRideForRating.quoted_price_mxn) : null}
+        submitting={submittingRating}
+        onClose={handleDismissDriverSurvey}
+        onSubmit={(chosenStars, chosenComment) => void handleSubmitPassengerRating(chosenStars, chosenComment)}
+        onBlockPassenger={() => {
+          const targetRide = completedRideForRating;
+          handleDismissDriverSurvey();
+          if (targetRide?.id) {
+            setBlockTarget({
+              rideId: targetRide.id,
+              passengerName: targetRide.passenger_name || targetRide.counterpart_name || "Pasajero"
+            });
+          }
+        }}
+      />
+
       <BlockPassengerModal
         target={blockTarget}
         onClose={() => setBlockTarget(null)}
@@ -684,79 +714,7 @@ export function ProDriverView({
         </div>
       </div>
 
-      {completedRideForRating ? (
-        <div className="reqItem" style={{ marginBottom: 0, display: "grid", gap: 9 }}>
-          <span className="fieldLabel" style={{ marginBottom: 0 }}>Califica al pasajero del viaje finalizado</span>
-          <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
-            <Avatar name={completedRideForRating.passenger_name || completedRideForRating.counterpart_name || "Cliente"} photoUrl={completedRideForRating.passenger_photo_url || completedRideForRating.counterpart_photo_url} size={42} />
-            <div>
-              <div style={{ fontWeight: 900, fontSize: 14, color: "#0f172a" }}>{completedRideForRating.passenger_name || completedRideForRating.counterpart_name || "Cliente"}</div>
-              <div style={{ fontSize: 11.5, color: "#92400e", fontWeight: 800 }}>
-                {Number(completedRideForRating.passenger_rating_count ?? completedRideForRating.counterpart_rating_count ?? 0) > 0
-                  ? `★ ${Number(completedRideForRating.passenger_rating_average ?? completedRideForRating.counterpart_rating_average ?? 0).toFixed(1)} · ${completedRideForRating.passenger_rating_count ?? completedRideForRating.counterpart_rating_count} evaluación(es)`
-                  : "★ Cliente nuevo · Sin calificaciones previas"}
-              </div>
-            </div>
-          </div>
-          <div style={{ display: "flex", gap: 6 }}>
-            {[1, 2, 3, 4, 5].map((n) => (
-              <button
-                key={n}
-                type="button"
-                className="ghostBtn"
-                style={{
-                  flex: 1,
-                  background: stars >= n ? "#0f172a" : "#ffffff",
-                  color: stars >= n ? "#fbbf24" : "#64748b"
-                }}
-                onClick={() => setStars(n)}
-              >
-                {n} ★
-              </button>
-            ))}
-          </div>
-          <input
-            className="textInput"
-            value={ratingComment}
-            onChange={(e) => setRatingComment(e.target.value)}
-            placeholder="Comentario opcional…"
-          />
-          <div className="navGrid">
-            <button
-              type="button"
-              className="ghostBtn"
-              onClick={() => {
-                if (completedRideForRating?.id) dismissedRatingIdsRef.current.add(completedRideForRating.id);
-                setCompletedRideForRating(null);
-              }}
-            >
-              Más tarde
-            </button>
-            <button
-              type="button"
-              className="btnPrimary"
-              style={{ height: 42 }}
-              disabled={submittingRating}
-              onClick={() => void handleSubmitPassengerRating()}
-            >
-              Enviar calificación
-            </button>
-          </div>
-          <button
-            type="button"
-            className="ghostBtn"
-            style={{ color: "#b91c1c", borderColor: "#fecaca", background: "#fef2f2" }}
-            onClick={() =>
-              setBlockTarget({
-                rideId: completedRideForRating.id,
-                passengerName: completedRideForRating.passenger_name || "Pasajero"
-              })
-            }
-          >
-            🚫 Bloquear pasajero (No pagó / Comportamiento inapropiado)
-          </button>
-        </div>
-      ) : activeRide ? (
+      {activeRide ? (
         <div className="reqItem" style={{ marginBottom: 0, display: "grid", gap: 10 }}>
           <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
             <span className="fieldLabel" style={{ marginBottom: 0, color: "#059669" }}>
