@@ -386,7 +386,7 @@ export function installRatingsAndPinRoutes(app: express.Express): void {
             AND peer_r.ratee_id = $1
             AND COALESCE(peer_r.ratee_role, $3::text) = $3::text
           WHERE (${isPassenger ? "r.passenger_id = $1" : "r.driver_id = $1"})
-          ORDER BY r.created_at DESC
+          ORDER BY COALESCE(r.completed_at, r.started_at, r.accepted_at, r.updated_at, r.created_at) DESC, r.created_at DESC
           LIMIT 50`,
         [userId, isPassenger, currentRole, counterpartRole]
       );
