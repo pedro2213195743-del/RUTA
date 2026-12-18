@@ -1592,20 +1592,20 @@ export function PassengerView({
           background: "#f8fafc",
           border: "1.5px solid #cbd5e1",
           borderRadius: 14,
-          padding: "9px 11px",
+          padding: "10px 11px",
           display: "grid",
-          gap: 5
+          gap: 7, minWidth: 0, maxWidth: "100%", overflow: "hidden"
         }}
       >
-        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 6 }}>
+        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 6, flexWrap: "wrap", minWidth: 0 }}>
           <span className="fieldLabel" style={{ marginBottom: 0, color: "#059669" }}>
             📍 Inicio (Punto de partida)
           </span>
-          <div style={{ display: "flex", gap: 5 }}>
+          <div style={{ display: "flex", gap: 6, flexWrap: "wrap", maxWidth: "100%", flex: "1 1 auto", justifyContent: "flex-end" }}>
             <button
               type="button"
               className="ghostBtn"
-              style={{ padding: "3px 8px", fontSize: 11 }}
+              style={{ padding: "5px 9px", fontSize: 11, whiteSpace: "nowrap", flex: "1 1 auto", textAlign: "center" }}
               onClick={onLocateGps}
             >
               Ubicación actual
@@ -1614,7 +1614,7 @@ export function PassengerView({
               <button
                 type="button"
                 className="ghostBtn"
-                style={{ padding: "3px 8px", fontSize: 11 }}
+                style={{ padding: "5px 9px", fontSize: 11, whiteSpace: "nowrap", flex: "1 1 auto", textAlign: "center" }}
                 onClick={onOpenOriginSearch}
               >
                 Escribir inicio
