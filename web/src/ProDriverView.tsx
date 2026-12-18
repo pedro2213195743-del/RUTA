@@ -87,6 +87,7 @@ export function ProDriverView({
   const [statsTick, setStatsTick] = useState(0);
   const [errMsg, setErrMsg] = useState("");
   const pollBusyRef = useRef(false);
+  const seenAvailIdsRef = useRef<Set<string>>(new Set());
   const chatBusyRef = useRef(false);
 
   const refreshDossier = async () => {
@@ -180,7 +181,18 @@ export function ProDriverView({
           const avail = await api.availableRides();
           if (!cancelled) {
             if (typeof avail.isOnline === "boolean") setOnline(avail.isOnline);
-            setAvailableRides(avail.rides || []);
+            const incoming = avail.rides || [];
+            for (const item of incoming) {
+              if (item?.id && !seenAvailIdsRef.current.has(item.id)) {
+                seenAvailIdsRef.current.add(item.id);
+                onToast(
+                  "🔔",
+                  "Nueva solicitud de viaje",
+                  `${item.passenger_name || "Pasajero"} · $${Math.round(Number(item.quoted_price_mxn || 0))} MXN`
+                );
+              }
+            }
+            setAvailableRides(incoming);
           }
         } else if (!online) {
           setAvailableRides([]);
@@ -203,7 +215,7 @@ export function ProDriverView({
     };
     window.addEventListener("ruta:push", onPushWake);
     void syncRides();
-    const timer = window.setInterval(() => void syncRides(), 5000);
+    const timer = window.setInterval(() => void syncRides(), 2000);
     return () => {
       cancelled = true;
       window.removeEventListener("ruta:push", onPushWake);
@@ -952,7 +964,7 @@ export function ProDriverView({
         </div>
       ) : availableRides.length === 0 ? (
         <div style={{ textAlign: "center", padding: "16px 8px", color: "#047857", fontWeight: 800 }}>
-          Disponible en línea · Consultando solicitudes cada 5 segundos…
+          Disponible en línea · Consultando solicitudes cada 2 segundos…
         </div>
       ) : (
         <div style={{ display: "grid", gap: 9 }}>
