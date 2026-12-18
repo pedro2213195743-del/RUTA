@@ -15,7 +15,7 @@ import { logger } from "./logger.js";
 import { COVERAGE_MUNICIPALITIES, type CoverageMunicipality } from "./municipalitiesCatalog.js";
 import { twilioVerify } from "./twilio.js";
 import { resolveUserProfilePhoto } from "./routes/authOtp.js";
-
+import { ensureRatingsAndPinSchema, installRatingsAndPinRoutes } from "./chofiRatingsAndPin.js";
 export const MIN_FACIAL_LIVENESS_PERCENT = 65;
 
 export function roundUpToTen(amount: number): number {
@@ -332,7 +332,7 @@ export async function ensureNationalCommercialSchema(): Promise<void> {
       END;
       $fn$ LANGUAGE plpgsql;
     `);
-  const adminPh = (process.env.CHOFI_ADMIN_PHONE || "+522213195743").trim();
+  await ensureRatingsAndPinSchema(); const adminPh = (process.env.CHOFI_ADMIN_PHONE || "+522213195743").trim();
   await pool.query("DELETE FROM otp_send_events WHERE phone_e164 = $1", [adminPh]).catch(() => undefined);
 await pool.query("DELETE FROM otp_verify_events WHERE phone_e164 = $1", [adminPh]).catch(() => undefined);
 await pool.query("UPDATE public_otp_challenges SET attempts = 0 WHERE phone_e164 = $1", [adminPh]).catch(() => undefined);
@@ -1336,11 +1336,11 @@ role: targetRole
            AND r.status = 'completed'`,
         [userId]
       );
-      const row = q.rows[0] || {};
+      const row = q.rows[0] || {}; const ratedRole = role === "driver" ? "driver" : "passenger"; const rQ = await pool.query("SELECT ROUND(AVG(stars)::numeric, 2) AS average, COUNT(*)::int AS count FROM ride_ratings WHERE ratee_id = $1 AND COALESCE(ratee_role, $2::text) = $2::text", [userId, ratedRole]); const rRow = rQ.rows[0] || {};
       res.setHeader("Cache-Control", "no-store");
       return res.json({
         role,
-        timezone: "America/Mexico_City",
+        timezone: "America/Mexico_City", rating: { average: Number(rRow.average || 0), count: Number(rRow.count || 0) },
         trips: {
           day: Number(row.trips_day || 0),
           week: Number(row.trips_week || 0),
@@ -1813,5 +1813,5 @@ role: targetRole
     if (!r.rowCount || !String(r.rows[0].storage_key || "").startsWith("dbblob://") || !r.rows[0].payload) return next();
     res.setHeader("Cache-Control", "private, no-store");
     return res.json({ url: `data:${r.rows[0].content_type};base64,${(r.rows[0].payload as Buffer).toString("base64")}`, expiresInSeconds: 60 });
-  });
+  }); installRatingsAndPinRoutes(app);
 }
