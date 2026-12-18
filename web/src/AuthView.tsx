@@ -896,37 +896,6 @@ size={42}
               : "🤳 Tomar selfie con prueba de vida"}
           </button>
         </div>
-          </div>
-
-          <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8 }}>
-            <button
-              type="button"
-              className="ghostBtn"
-              style={{
-                background: "#0f172a",
-                color: "#ffffff",
-                borderColor: "#0f172a",
-                padding: "9px 8px"
-              }}
-              onClick={() => setCameraTarget("selfie")}
-            >
-              📷 Tomar foto
-            </button>
-            <button
-              type="button"
-              className="ghostBtn"
-              style={{
-                background: "#ffffff",
-                color: "#0f172a",
-                borderColor: "#cbd5e1",
-                padding: "9px 8px"
-              }}
-              onClick={() => selfieGalleryRef.current?.click()}
-            >
-              🖼️ Galería
-            </button>
-          </div>
-        </div>
 
         </>
           )}
