@@ -645,17 +645,14 @@ async function notifyAvailableAuthorizedDrivers(
        FROM driver_applications a
        JOIN auth_phone_identities p
          ON p.user_id = a.user_id
-        AND p.role = 'driver'
         AND p.is_active = TRUE
        WHERE a.status = 'authorized'
          AND a.is_online = TRUE
-         AND a.user_id <> COALESCE((SELECT passenger_id FROM rides WHERE id = $1), '00000000-0000-0000-0000-000000000000'::uuid)
          AND NOT EXISTS (
            SELECT 1 FROM rides r
            WHERE r.driver_id = a.user_id
              AND r.status IN ('accepted', 'in_progress')
-         )`,
-      [rideId]
+         )`
     );
     return await recordAndPushRideNotifications(
       rideId,
@@ -985,10 +982,8 @@ mobility.get(
          WHERE ratee_id = r.passenger_id
        ) pr ON TRUE
        WHERE r.status = 'available'
-         AND r.passenger_id <> $1
        ORDER BY r.created_at ASC
-       LIMIT 100`,
-      [req.auth!.userId]
+       LIMIT 100`
     );
     const photoCache = new Map<string, string | null>();
     const enrichedRides = [];
@@ -1102,7 +1097,7 @@ mobility.post(
       const accepted = await client.query(
         `UPDATE rides
          SET status='accepted', driver_id=$2, accepted_at=NOW(), updated_at=NOW()
-         WHERE id=$1 AND status='available' AND passenger_id <> $2
+         WHERE id=$1 AND status='available'
          RETURNING id, passenger_id, status, origin_label, destination_label,
            origin_lat, origin_lng, destination_lat, destination_lng,
            route_polyline, route_meters, quoted_price_mxn, passenger_count, accepted_at`,
