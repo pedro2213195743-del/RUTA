@@ -8,8 +8,8 @@ DO $$ BEGIN
   IF to_regclass('public.driver_capacity_control') IS NULL THEN
     RAISE EXCEPTION 'driver capacity control missing';
   END IF;
-  IF NOT EXISTS (SELECT 1 FROM driver_capacity_control WHERE id=1 AND max_authorized=30) THEN
-    RAISE EXCEPTION 'initial authorized-driver capacity must be 30';
+  IF NOT EXISTS (SELECT 1 FROM driver_capacity_control WHERE id=1 AND max_authorized=10000) THEN
+    RAISE EXCEPTION 'initial authorized-driver capacity must be 10000';
   END IF;
 END $$;
 
