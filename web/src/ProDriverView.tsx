@@ -533,7 +533,7 @@ export function ProDriverView({
                     : "Expediente en revisión administrativa"}
           </h3>
           <p style={{ fontSize: 12.5, color: "#475569", marginTop: 4, lineHeight: 1.45 }}>
-            Estado actual: <b>{driverStatus}</b>. Solo los conductores autorizados dentro del cupo máximo de 30 pueden ver y aceptar viajes.
+            Estado actual: <b>{driverStatus}</b>. Solo los conductores autorizados dentro del cupo máximo de 10,000 pueden ver y aceptar viajes.
           </p>
         </div>
 
