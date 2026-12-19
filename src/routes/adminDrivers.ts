@@ -198,7 +198,7 @@ adminDrivers.get(
       drivers: drivers.rows[0],
       rides: rides.rows[0],
       openIncidents: incidents.rows[0].open,
-      capacity: capacity.rows[0]?.max_authorized ?? 30,
+      capacity: capacity.rows[0]?.max_authorized ?? MAX_REGISTERED_DRIVERS,
       generatedAt: new Date().toISOString()
     });
   })
