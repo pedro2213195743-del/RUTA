@@ -1136,6 +1136,20 @@ export function App() {
           )}
         </>
       )}
+      {!(typeof window !== "undefined" && Boolean((window as any).RutaNative)) && (
+        <a
+          className="apkHeroJumpBtn"
+          href="./Chofi-Movilidad.apk"
+          download="Chofi-Movilidad.apk"
+        >
+          <span style={{ fontSize: 24, lineHeight: 1 }} aria-hidden="true">📲</span>
+          <span style={{ display: "flex", flexDirection: "column", alignItems: "center", textAlign: "center", lineHeight: 1.2 }}>
+            <strong style={{ fontSize: 16, fontWeight: 800 }}>Descargar App Chofí (APK Android)</strong>
+            <span style={{ fontSize: 12, opacity: 0.95 }}>Instalación directa oficial · Toca aquí para descargar</span>
+          </span>
+          <span style={{ fontSize: 20, lineHeight: 1 }} aria-hidden="true">⬇️</span>
+        </a>
+      )}
     </div>
   );
 }
