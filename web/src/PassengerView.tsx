@@ -1532,7 +1532,7 @@ export function PassengerView({
               {showHistory && (<div style={{ maxHeight: 360, overflowY: "auto" }}><ColoredRideHistoryList rides={historyRides} loading={loadingHistory} viewerRole="passenger" onRateRide={(ride) => setSurveyTargetRide(ride)} onPreviewPhoto={onPreviewPhoto} /></div>)}
             </div>
             <button type="button" className="btnDark" onClick={closeCompletedRide}>
-              Solicitar un nuevo viaje
+              Solicitar un Chofí
             </button>
           </div>
         )}
@@ -1910,8 +1910,8 @@ export function PassengerView({
             onClick={() => void handleRequestRide()}
           >
             {requestingRide
-              ? "Publicando solicitud…"
-              : `Solicitar viaje · ${Math.round(selectedQuote.priceMxn)} MXN`}
+              ? "Solicitando tu Chofí…"
+              : `Solicitar un Chofí · ${Math.round(selectedQuote.priceMxn)} MXN`}
           </button>
         </div>
       )}
