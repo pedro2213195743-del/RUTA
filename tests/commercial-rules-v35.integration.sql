@@ -11,15 +11,15 @@ DECLARE
   r_id UUID;
   rejected BOOLEAN;
 BEGIN
-  -- 1. No se puede alterar el cupo máximo de 30 conductores ni eliminar la fila maestra
+  -- 1. No se puede alterar el cupo máximo de 10000 conductores ni eliminar la fila maestra
   rejected := FALSE;
   BEGIN
-    UPDATE driver_capacity_control SET max_authorized = 31 WHERE id = 1;
+    UPDATE driver_capacity_control SET max_authorized = 10001 WHERE id = 1;
   EXCEPTION WHEN check_violation THEN
     rejected := TRUE;
   END;
   IF NOT rejected THEN
-    RAISE EXCEPTION 'TEST FAILED: max_authorized se permitió cambiar de 30';
+    RAISE EXCEPTION 'TEST FAILED: max_authorized se permitió cambiar de 10000';
   END IF;
 
   rejected := FALSE;
@@ -32,35 +32,52 @@ BEGIN
     RAISE EXCEPTION 'TEST FAILED: se permitió eliminar driver_capacity_control';
   END IF;
 
-  -- 2. Llenar exactamente 30 conductores activos y verificar rechazo del conductor #31
+  -- 2. Llenar exactamente 10000 conductores activos y verificar rechazo del conductor #10001
   DELETE FROM driver_applications;
   DELETE FROM auth_phone_identities WHERE role = 'driver';
 
-  FOR i IN 1..30 LOOP
-    INSERT INTO users(full_name) VALUES ('Conductor Regla ' || i) RETURNING id INTO u_id;
-    INSERT INTO auth_phone_identities(user_id, phone_e164, role, is_active)
-      VALUES (u_id, '+52229000' || LPAD(i::text, 4, '0'), 'driver', TRUE);
-    INSERT INTO driver_applications(user_id, status)
-      VALUES (u_id, 'pending');
-    IF i = 1 THEN
-      u_drv := u_id;
-    END IF;
-  END LOOP;
+  ALTER TABLE auth_phone_identities DISABLE TRIGGER USER;
+  ALTER TABLE driver_applications DISABLE TRIGGER USER;
 
-  -- El conductor #31 debe ser rechazado por el trigger de cupo máximo 30
-  INSERT INTO users(full_name) VALUES ('Conductor Excedente 31') RETURNING id INTO u_id;
+  WITH base_drivers AS (
+    INSERT INTO users(full_name)
+    SELECT 'Conductor Regla ' || g
+    FROM generate_series(1, 9999) AS g
+    RETURNING id
+  ), numbered AS (
+    SELECT id, ROW_NUMBER() OVER () AS g FROM base_drivers
+  ), ins_ident AS (
+    INSERT INTO auth_phone_identities(user_id, phone_e164, role, is_active)
+    SELECT id, '+5283' || LPAD(g::text, 8, '0'), 'driver', TRUE
+    FROM numbered
+  )
+  INSERT INTO driver_applications(user_id, status)
+  SELECT id, 'pending'
+  FROM numbered;
+
+  ALTER TABLE auth_phone_identities ENABLE TRIGGER USER;
+  ALTER TABLE driver_applications ENABLE TRIGGER USER;
+
+  INSERT INTO users(full_name) VALUES ('Conductor Regla 10000') RETURNING id INTO u_drv;
+  INSERT INTO auth_phone_identities(user_id, phone_e164, role, is_active)
+    VALUES (u_drv, '+528300010000', 'driver', TRUE);
+  INSERT INTO driver_applications(user_id, status)
+    VALUES (u_drv, 'pending');
+
+  -- El conductor #10001 debe ser rechazado por el trigger de cupo máximo 10000
+  INSERT INTO users(full_name) VALUES ('Conductor Excedente 10001') RETURNING id INTO u_id;
   rejected := FALSE;
   BEGIN
     INSERT INTO auth_phone_identities(user_id, phone_e164, role, is_active)
-      VALUES (u_id, '+522290000031', 'driver', TRUE);
+      VALUES (u_id, '+528300010001', 'driver', TRUE);
   EXCEPTION WHEN check_violation THEN
     rejected := TRUE;
   END;
   IF NOT rejected THEN
-    RAISE EXCEPTION 'TEST FAILED: se permitió registrar un conductor #31 superando el cupo de 30';
+    RAISE EXCEPTION 'TEST FAILED: se permitió registrar un conductor #10001 superando el cupo de 10000';
   END IF;
 
-  -- Tampoco debe permitir insertar un expediente activo #31
+  -- Tampoco debe permitir insertar un expediente activo #10001
   rejected := FALSE;
   BEGIN
     INSERT INTO driver_applications(user_id, status) VALUES (u_id, 'documentation_incomplete');
@@ -68,7 +85,7 @@ BEGIN
     rejected := TRUE;
   END;
   IF NOT rejected THEN
-    RAISE EXCEPTION 'TEST FAILED: se permitió crear expediente activo #31';
+    RAISE EXCEPTION 'TEST FAILED: se permitió crear expediente activo #10001';
   END IF;
 
   -- 3. Máximo 5 pasajeros por vehículo (0 y 6 deben rechazarse)
