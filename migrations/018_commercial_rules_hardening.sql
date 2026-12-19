@@ -3,26 +3,27 @@
 -- 2. Máximo 5 pasajeros por vehículo (1..5).
 -- 3. Tarifa única fija de $15.00 MXN/km sobre metros reales por carretera sin redondear km hacia arriba.
 -- 4. Congelamiento e inmutabilidad total del precio acordado y ruta del viaje.
+ALTER TABLE driver_capacity_control DROP CONSTRAINT IF EXISTS driver_capacity_fixed_max_30;
 
-UPDATE driver_capacity_control SET max_authorized = 30, updated_at = NOW() WHERE id = 1;
+UPDATE driver_capacity_control SET max_authorized = 10000, updated_at = NOW() WHERE id = 1;
 INSERT INTO driver_capacity_control (id, max_authorized)
-VALUES (1, 30)
-ON CONFLICT (id) DO UPDATE SET max_authorized = 30;
+VALUES (1, 10000)
+ON CONFLICT (id) DO UPDATE SET max_authorized = 10000;
 
 DO $$
 BEGIN
   IF NOT EXISTS (
-    SELECT 1 FROM pg_constraint WHERE conname = 'driver_capacity_fixed_max_30'
+    SELECT 1 FROM pg_constraint WHERE conname = 'driver_capacity_fixed_max_10000'
   ) THEN
     ALTER TABLE driver_capacity_control
-      ADD CONSTRAINT driver_capacity_fixed_max_30 CHECK (max_authorized = 30);
+      ADD CONSTRAINT driver_capacity_fixed_max_10000 CHECK (max_authorized = 10000);
   END IF;
 END $$;
 
 -- Impedir borrado de la fila maestra de control de cupo
 CREATE OR REPLACE FUNCTION ruta_protect_capacity_control_row() RETURNS TRIGGER AS $$
 BEGIN
-  RAISE EXCEPTION 'RUTA: la configuración de cupo máximo (30 conductores) no puede eliminarse'
+  RAISE EXCEPTION 'RUTA: la configuración de cupo máximo (10,000 conductores) no puede eliminarse'
     USING ERRCODE = '23514';
 END;
 $$ LANGUAGE plpgsql;
@@ -86,8 +87,8 @@ BEGIN
     WHERE status <> 'rejected'
       AND id IS DISTINCT FROM NEW.id;
 
-    IF v_open_or_authorized >= COALESCE(v_cap, 30) THEN
-      RAISE EXCEPTION 'RUTA: cupo máximo de % expedientes activos de conductor alcanzado', COALESCE(v_cap, 30)
+    IF v_open_or_authorized >= COALESCE(v_cap, 10000) THEN
+      RAISE EXCEPTION 'RUTA: cupo máximo de % expedientes activos de conductor alcanzado', COALESCE(v_cap, 10000)
         USING ERRCODE = '23514';
     END IF;
   END IF;
@@ -139,3 +140,5 @@ DROP TRIGGER IF EXISTS trg_ruta_immutable_ride_terms ON rides;
 CREATE TRIGGER trg_ruta_immutable_ride_terms
 BEFORE UPDATE ON rides
 FOR EACH ROW EXECUTE FUNCTION ruta_enforce_immutable_ride_terms();
+CREATE INDEX IF NOT EXISTS idx_auth_phone_active_drivers ON auth_phone_identities(id) WHERE role = 'driver' AND is_active = TRUE;
+CREATE INDEX IF NOT EXISTS idx_driver_apps_non_rejected ON driver_applications(id) WHERE status <> 'rejected';
