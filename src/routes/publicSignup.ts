@@ -231,7 +231,7 @@ function register(role: "driver" | "passenger") {
           ...(application ? { applicationId: application.id, status: application.status } : {}),
           message:
             role === "driver"
-              ? "Cuenta creada dentro del cupo oficial (máx. 30 conductores). Carga ambos lados de tu INE y espera autorización."
+              ? "Cuenta creada dentro del cupo oficial (máx. 10,000 conductores). Carga ambos lados de tu INE y espera autorización."
               : "Cuenta de pasajero creada. Ya puedes seleccionar origen y destino para solicitar viajes."
         });
       } catch (e: any) {
