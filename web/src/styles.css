@@ -228,3 +228,43 @@ textarea { font-family: inherit; resize: none; }
 .surveyChipBtn { border-radius: 999px; padding: 4px 9px; font-size: 11px; font-weight: 700; border: 1px solid #cbd5e1; background: #ffffff; color: #475569; cursor: pointer; transition: background-color 0.16s ease, border-color 0.16s ease, color 0.16s ease, transform 0.12s ease; }
 .surveyChipBtn:hover { border-color: #94a3b8; color: #0f172a; } .surveyChipBtn:active { transform: scale(0.96); } .surveyChipBtn.active { background: #ecfdf5; border-color: #10b981; color: #047857; }
 .surveyTextarea { width: 100%; min-height: 68px; border: none; border-top: 1px solid #f1f5f9; padding-top: 8px; outline: none; resize: none; background: transparent; font-family: inherit; font-size: 13.5px; font-weight: 500; line-height: 1.48; color: #0f172a; } .surveyTextarea::placeholder { color: #94a3b8; }
+@keyframes chofiApkJump {
+  0%, 100% {
+    transform: translateY(0) scale(1);
+  }
+  50% {
+    transform: translateY(-6px) scale(1.022);
+  }
+}
+
+@keyframes chofiApkPulse {
+  0% {
+    box-shadow: 0 10px 26px rgba(16, 185, 129, 0.45), 0 0 0 0 rgba(16, 185, 129, 0.55), 0 0 0 0 rgba(245, 158, 11, 0.45);
+  }
+  70% {
+    box-shadow: 0 10px 26px rgba(16, 185, 129, 0.45), 0 0 0 10px rgba(16, 185, 129, 0), 0 0 0 16px rgba(245, 158, 11, 0);
+  }
+  100% {
+    box-shadow: 0 10px 26px rgba(16, 185, 129, 0.45), 0 0 0 0 rgba(16, 185, 129, 0), 0 0 0 0 rgba(245, 158, 11, 0);
+  }
+}
+
+.apkHeroJumpBtn {
+  margin-top: auto;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  width: 100%;
+  max-width: 100%;
+  box-sizing: border-box;
+  padding: 13px 16px;
+  border-radius: 16px;
+  text-decoration: none;
+  cursor: pointer;
+  background: linear-gradient(135deg, #059669 0%, #10b981 50%, #f59e0b 135%);
+  border: 2px solid #fde68a;
+  color: #ffffff;
+  box-shadow: 0 10px 26px rgba(16, 185, 129, 0.45);
+  animation: chofiApkJump 1.7s ease-in-out infinite, chofiApkPulse 1.7s ease-out infinite;
+}
