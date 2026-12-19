@@ -690,7 +690,7 @@ export function AdminPanel({ onOpenSecurePreview, onToast }: Props) {
                     disabled={busy}
                     onClick={() => void handleApproveDriver()}
                   >
-                    Autorizar conductor (valida cupo máx. 30)
+                    Autorizar conductor (valida cupo máx. 10,000)
                   </button>
                   <div className="navGrid">
                     <button
