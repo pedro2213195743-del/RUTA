@@ -216,6 +216,11 @@ export async function ensureNationalCommercialSchema(): Promise<void> {
       ALTER TABLE driver_documents DROP CONSTRAINT IF EXISTS driver_documents_liveness_min_65;
       ALTER TABLE driver_documents ADD CONSTRAINT driver_documents_liveness_min_65
         CHECK (document_type <> 'selfie_face' OR liveness_score >= 65);
+ALTER TABLE driver_capacity_control DROP CONSTRAINT IF EXISTS driver_capacity_fixed_max_30;
+ALTER TABLE driver_capacity_control DROP CONSTRAINT IF EXISTS driver_capacity_fixed_max_10000;
+UPDATE driver_capacity_control SET max_authorized = 10000, updated_at = NOW() WHERE id = 1;
+INSERT INTO driver_capacity_control (id, max_authorized) VALUES (1, 10000) ON CONFLICT (id) DO UPDATE SET max_authorized = 10000;
+ALTER TABLE driver_capacity_control ADD CONSTRAINT driver_capacity_fixed_max_10000 CHECK (max_authorized = 10000);
 
       CREATE TABLE IF NOT EXISTS passenger_biometrics (
         user_id UUID PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
