@@ -391,7 +391,7 @@ test("Fase 4 — Validación geográfica de México, precisión GPS y transferen
   assert.equal(parsedWaze.searchParams.get("navigate"), "yes");
 });
 
-test("Fase 5 — Reglas Comerciales Obligatorias: constantes inmutables (30 conductores, 5 pasajeros, $15 MXN/km sin redondear km)", async () => {
+test("Fase 5 — Reglas Comerciales Obligatorias: constantes inmutables (10000 conductores, 5 pasajeros, $15 MXN/km sin redondear km)", async () => {
   const {
     MAX_REGISTERED_DRIVERS,
     MAX_PASSENGERS_PER_VEHICLE,
@@ -399,7 +399,7 @@ test("Fase 5 — Reglas Comerciales Obligatorias: constantes inmutables (30 cond
     priceForMeters
   } = await loadDomainModule();
 
-  assert.equal(MAX_REGISTERED_DRIVERS, 30);
+  assert.equal(MAX_REGISTERED_DRIVERS, 10000);
   assert.equal(MAX_PASSENGERS_PER_VEHICLE, 5);
   assert.equal(TARIFF_MXN_PER_KM, 15);
 
