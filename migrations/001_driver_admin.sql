@@ -42,11 +42,11 @@ CREATE TABLE IF NOT EXISTS driver_approval_history (
 
 CREATE TABLE IF NOT EXISTS driver_capacity_control (
     id SMALLINT PRIMARY KEY CHECK (id = 1),
-    max_authorized INTEGER NOT NULL DEFAULT 30 CHECK (max_authorized > 0),
+    max_authorized INTEGER NOT NULL DEFAULT 10000 CHECK (max_authorized > 0),
     updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 INSERT INTO driver_capacity_control (id, max_authorized)
-VALUES (1, 30) ON CONFLICT (id) DO NOTHING;
+VALUES (1, 10000) ON CONFLICT (id) DO NOTHING;
 
 CREATE INDEX IF NOT EXISTS idx_driver_applications_status ON driver_applications(status);
 CREATE INDEX IF NOT EXISTS idx_driver_documents_application ON driver_documents(application_id);
