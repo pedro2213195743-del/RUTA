@@ -1,7 +1,7 @@
 export const APP_VERSION = "35.0.0";
 
 // Reglas comerciales obligatorias e inmutables de RUTA (Fase 5)
-export const MAX_REGISTERED_DRIVERS = 30;
+export const MAX_REGISTERED_DRIVERS = 10000;
 export const MAX_PASSENGERS_PER_VEHICLE = 5;
 export const TARIFF_MXN_PER_KM = 15;
 
