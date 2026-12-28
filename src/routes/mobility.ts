@@ -1673,12 +1673,12 @@ mobility.get(
        FROM rides r
        LEFT JOIN LATERAL (
          SELECT user_id, latitude, longitude, recorded_at FROM ride_location_updates
-         WHERE ride_id = r.id AND user_id = r.driver_id AND recorded_at > NOW() - INTERVAL '15 seconds'
+         WHERE ride_id = r.id AND user_id = r.driver_id AND recorded_at > NOW() - INTERVAL '15 minutes'
          ORDER BY recorded_at DESC LIMIT 1
        ) dl ON TRUE
        LEFT JOIN LATERAL (
          SELECT user_id, latitude, longitude, recorded_at FROM ride_location_updates
-         WHERE ride_id = r.id AND user_id = r.passenger_id AND recorded_at > NOW() - INTERVAL '15 seconds'
+         WHERE ride_id = r.id AND user_id = r.passenger_id AND recorded_at > NOW() - INTERVAL '15 minutes'
          ORDER BY recorded_at DESC LIMIT 1
        ) pl ON TRUE
        WHERE r.id = $1
