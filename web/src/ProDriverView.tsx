@@ -269,7 +269,7 @@ export function ProDriverView({
     };
 
     pushWebGps();
-    const timer = window.setInterval(pushWebGps, 5000);
+    const timer = window.setInterval(pushWebGps, 4000);
     return () => {
       window.clearInterval(timer);
     };
@@ -310,7 +310,7 @@ export function ProDriverView({
     setAcceptingId(rideId);
     setErrMsg("");
     try {
-      await api.acceptRide(rideId);
+      await api.acceptRide(rideId); if (driverGps) { void api.updateRideLocation(rideId, driverGps.lat, driverGps.lng).catch(() => {}); } navigator.geolocation?.getCurrentPosition((pos) => { void api.updateRideLocation(rideId, pos.coords.latitude, pos.coords.longitude).catch(() => {}); }, () => undefined, { enableHighAccuracy: true, timeout: 4000, maximumAge: 2000 });
       const mine = await api.myActiveDriverRide();
       setActiveRide(mine.ride || null);
       setAvailableRides((prev) => prev.filter((r) => r.id !== rideId));
