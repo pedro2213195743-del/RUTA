@@ -51,7 +51,7 @@ interface Props {
   onToast: (icon: string, title: string, body: string) => void;
 }
 
-const ACTIVE_RIDE_SESSION_KEY = "ruta_last_passenger_ride_id";
+const ACTIVE_RIDE_SESSION_KEY = "ruta_last_passenger_ride_id"; const calcDriverEta = (a: { lat: number; lng: number }, b: { lat: number; lng: number }) => { const R = 6371000; const dLat = ((b.lat - a.lat) * Math.PI) / 180; const dLng = ((b.lng - a.lng) * Math.PI) / 180; const s = Math.sin(dLat / 2) ** 2 + Math.cos((a.lat * Math.PI) / 180) * Math.cos((b.lat * Math.PI) / 180) * Math.sin(dLng / 2) ** 2; const distM = R * 2 * Math.atan2(Math.sqrt(s), Math.sqrt(1 - s)); return { distM, mins: distM <= 60 ? 0 : Math.max(1, Math.round(distM / 400)) }; };
 
 const P_HTTPS = ["ht" + "tps:", ""].join("/") + "/";
 const CLIENT_ARCGIS =
@@ -368,7 +368,7 @@ export function PassengerView({
   const [statsTick, setStatsTick] = useState(0);
 
   const [errMsg, setErrMsg] = useState("");
-  const pollBusyRef = useRef(false);
+  const pollBusyRef = useRef(false); const [driverLiveEta, setDriverLiveEta] = useState<{ distM: number; mins: number } | null>(null);
   const chatPollBusyRef = useRef(false);
   const dismissedCompletedIdsRef = useRef<Set<string>>(new Set());
 
@@ -486,7 +486,7 @@ export function PassengerView({
   // Polling de estado y ubicación GPS del conductor cada 5s
   useEffect(() => {
     if (!activeRide?.id) {
-      onPeerLocationChange(null); onActiveRideMetaChange?.(null);
+      onPeerLocationChange(null); setDriverLiveEta(null); onActiveRideMetaChange?.(null);
       return;
     }
 
@@ -526,14 +526,14 @@ export function PassengerView({
 
         if (["accepted", "in_progress"].includes(fresh.status)) {
           const loc = await api.getRideLocation(activeRide.id).catch(() => null);
-          if (!cancelled && loc?.location) {
+          if (!cancelled && loc?.location) { const pickupPt = fresh.origin_lat != null && fresh.origin_lng != null ? { lat: Number(fresh.origin_lat), lng: Number(fresh.origin_lng) } : { lat: origin.lat, lng: origin.lng }; setDriverLiveEta(calcDriverEta({ lat: loc.location.latitude, lng: loc.location.longitude }, pickupPt));
             onPeerLocationChange({
               lat: loc.location.latitude,
               lng: loc.location.longitude
             });
           }
         } else {
-          onPeerLocationChange(null); onActiveRideMetaChange?.(null);
+          onPeerLocationChange(null); setDriverLiveEta(null); onActiveRideMetaChange?.(null);
         }
 
         if (fresh.status === "completed") {
@@ -550,7 +550,7 @@ export function PassengerView({
             onSetDestination(null);
             setDestQuery("");
             onActivePolylineChange("");
-            onPeerLocationChange(null); onActiveRideMetaChange?.(null);
+            onPeerLocationChange(null); setDriverLiveEta(null); onActiveRideMetaChange?.(null);
             try {
               sessionStorage.removeItem(ACTIVE_RIDE_SESSION_KEY);
             } catch {
@@ -914,7 +914,7 @@ export function PassengerView({
       setActiveRide(null);
       setMessages([]);
       setShareInfo(null);
-      onPeerLocationChange(null); onActiveRideMetaChange?.(null);
+      onPeerLocationChange(null); setDriverLiveEta(null); onActiveRideMetaChange?.(null);
       onActivePolylineChange("");
       try {
         sessionStorage.removeItem(ACTIVE_RIDE_SESSION_KEY);
@@ -1044,7 +1044,7 @@ export function PassengerView({
     onSetDestination(null);
     setDestQuery("");
     onActivePolylineChange("");
-    onPeerLocationChange(null); onActiveRideMetaChange?.(null);
+    onPeerLocationChange(null); setDriverLiveEta(null); onActiveRideMetaChange?.(null);
     try {
       sessionStorage.removeItem(ACTIVE_RIDE_SESSION_KEY);
     } catch {
@@ -1200,7 +1200,7 @@ export function PassengerView({
             </div>
           )}
           <div>
-            <b>Origen:</b> {activeRide.origin_label}
+            <b>Origen:</b> {activeRide.origin_label} {activeRide.status === "accepted" && (activeRide.driver_arrived_at || (driverLiveEta && driverLiveEta.distM <= 60) ? (<div style={{ marginTop: 6, background: "#059669", color: "#ffffff", borderRadius: 10, padding: "8px 10px", fontSize: 12.5, fontWeight: 800, display: "flex", alignItems: "center", gap: 6 }}><span>🚘</span><span>¡Tu Chofí ya está en el punto de partida listo para recibir tu PIN de 4 dígitos!</span></div>) : driverLiveEta ? (<div style={{ marginTop: 6, background: "#ecfdf5", border: "1px solid #10b981", color: "#065f46", borderRadius: 10, padding: "8px 10px", fontSize: 12.5, fontWeight: 800, display: "flex", alignItems: "center", gap: 6 }}><span>🚘</span><span>Tu Chofí llega en aprox. {driverLiveEta.mins} min ({(driverLiveEta.distM / 1000).toFixed(1)} km de distancia)</span></div>) : (<div style={{ marginTop: 6, background: "#eff6ff", border: "1px solid #93c5fd", color: "#1e40af", borderRadius: 10, padding: "8px 10px", fontSize: 12, fontWeight: 700, display: "flex", alignItems: "center", gap: 6 }}><span>🚘</span><span>Obteniendo ubicación en vivo de tu Chofí hacia el punto de partida…</span></div>))}
           </div>
           <div>
             <b>Destino:</b> {activeRide.destination_label}
