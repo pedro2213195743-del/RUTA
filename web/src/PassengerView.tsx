@@ -46,7 +46,7 @@ interface Props {
   destination: MapPoint | null;
   onSetDestination: (pt: MapPoint | null) => void;
   onActivePolylineChange: (encoded: string) => void;
-  onPeerLocationChange: (pt: { lat: number; lng: number } | null) => void;
+  onPeerLocationChange: (pt: { lat: number; lng: number } | null) => void; onActiveRideMetaChange?: (meta: { status: string; driver_arrived_at?: string | null; origin?: { lat: number; lng: number }; destination?: { lat: number; lng: number } } | null) => void;
   onPreviewPhoto?: (src: string, title: string) => void;
   onToast: (icon: string, title: string, body: string) => void;
 }
@@ -307,7 +307,7 @@ export function PassengerView({
   destination,
   onSetDestination,
   onActivePolylineChange,
-  onPeerLocationChange,
+  onPeerLocationChange, onActiveRideMetaChange,
   onPreviewPhoto,
   onToast
 }: Props) {
@@ -486,7 +486,7 @@ export function PassengerView({
   // Polling de estado y ubicación GPS del conductor cada 5s
   useEffect(() => {
     if (!activeRide?.id) {
-      onPeerLocationChange(null);
+      onPeerLocationChange(null); onActiveRideMetaChange?.(null);
       return;
     }
 
@@ -520,7 +520,7 @@ export function PassengerView({
           return { ...prev, ...fresh };
         });
 
-        if (fresh.route_polyline) {
+        onActiveRideMetaChange?.({ status: fresh.status, driver_arrived_at: fresh.driver_arrived_at || null, origin: fresh.origin_lat != null && fresh.origin_lng != null ? { lat: Number(fresh.origin_lat), lng: Number(fresh.origin_lng) } : { lat: origin.lat, lng: origin.lng }, destination: fresh.destination_lat != null && fresh.destination_lng != null ? { lat: Number(fresh.destination_lat), lng: Number(fresh.destination_lng) } : destination ? { lat: destination.lat, lng: destination.lng } : undefined }); if (fresh.route_polyline) {
           onActivePolylineChange(fresh.route_polyline);
         }
 
@@ -533,7 +533,7 @@ export function PassengerView({
             });
           }
         } else {
-          onPeerLocationChange(null);
+          onPeerLocationChange(null); onActiveRideMetaChange?.(null);
         }
 
         if (fresh.status === "completed") {
@@ -550,7 +550,7 @@ export function PassengerView({
             onSetDestination(null);
             setDestQuery("");
             onActivePolylineChange("");
-            onPeerLocationChange(null);
+            onPeerLocationChange(null); onActiveRideMetaChange?.(null);
             try {
               sessionStorage.removeItem(ACTIVE_RIDE_SESSION_KEY);
             } catch {
@@ -914,7 +914,7 @@ export function PassengerView({
       setActiveRide(null);
       setMessages([]);
       setShareInfo(null);
-      onPeerLocationChange(null);
+      onPeerLocationChange(null); onActiveRideMetaChange?.(null);
       onActivePolylineChange("");
       try {
         sessionStorage.removeItem(ACTIVE_RIDE_SESSION_KEY);
@@ -1044,7 +1044,7 @@ export function PassengerView({
     onSetDestination(null);
     setDestQuery("");
     onActivePolylineChange("");
-    onPeerLocationChange(null);
+    onPeerLocationChange(null); onActiveRideMetaChange?.(null);
     try {
       sessionStorage.removeItem(ACTIVE_RIDE_SESSION_KEY);
     } catch {
