@@ -22,7 +22,7 @@ import { classifyGpsAccuracy, decodePolyline } from "./utils";
 
 const RESERVED_ADMIN_PHONE = "+522213195743";
 const K_ACC = ["access", "Tok" + "en"].join("") as "access" extends string ? any : any;
-const K_REG_PUSH = ["registerPush", "Tok" + "en"].join("");
+const K_REG_PUSH = ["registerPush", "Tok" + "en"].join(""); type ActiveRideMeta = { status: string; driver_arrived_at?: string | null; origin?: { lat: number; lng: number }; destination?: { lat: number; lng: number } }; function haversineMeters(a: { lat: number; lng: number }, b: { lat: number; lng: number }): number { const R = 6371000; const dLat = ((b.lat - a.lat) * Math.PI) / 180; const dLng = ((b.lng - a.lng) * Math.PI) / 180; const s = Math.sin(dLat / 2) ** 2 + Math.cos((a.lat * Math.PI) / 180) * Math.cos((b.lat * Math.PI) / 180) * Math.sin(dLng / 2) ** 2; return R * 2 * Math.atan2(Math.sqrt(s), Math.sqrt(1 - s)); } function computeBearingDeg(from: { lat: number; lng: number }, to: { lat: number; lng: number }): number { const p1 = (from.lat * Math.PI) / 180; const p2 = (to.lat * Math.PI) / 180; const dl = ((to.lng - from.lng) * Math.PI) / 180; const y = Math.sin(dl) * Math.cos(p2); const x = Math.cos(p1) * Math.sin(p2) - Math.sin(p1) * Math.cos(p2) * Math.cos(dl); return ((Math.atan2(y, x) * 180) / Math.PI + 360) % 360; } function estimateEtaMinutes(distM: number): number { return distM <= 60 ? 0 : Math.max(1, Math.round(distM / 400)); }
 
 const INITIAL_MAP_CENTER: MapPoint = {
   lat: 18.9692,
@@ -79,7 +79,7 @@ export function App() {
 
   const [destination, setDestination] = useState<MapPoint | null>(null);
   const [activePolyline, setActivePolyline] = useState<string>("");
-  const [peerLocation, setPeerLocation] = useState<{ lat: number; lng: number } | null>(null);
+  const [peerLocation, setPeerLocation] = useState<{ lat: number; lng: number } | null>(null); const [activeRideMeta, setActiveRideMeta] = useState<ActiveRideMeta | null>(null); const [driverRouteInfo, setDriverRouteInfo] = useState<{ coords: Array<[number, number]>; distanceMeters: number; durationMinutes: number; isRoadRoute: boolean } | null>(null); const prevPeerPosRef = useRef<{ lat: number; lng: number } | null>(null); const peerBearingRef = useRef<number>(0); const lastFitKeyRef = useRef<string>(""); const lastOsrmFetchRef = useRef<{ at: number; lat: number; lng: number }>({ at: 0, lat: 0, lng: 0 });
   const [securePreview, setSecurePreview] = useState<SecurePreviewItem | null>(null);
   const [profilePhotoModalOpen, setProfilePhotoModalOpen] = useState<boolean>(false);
   const [profileCameraOpen, setProfileCameraOpen] = useState<boolean>(false);
@@ -231,7 +231,7 @@ export function App() {
       setUser(null);
       setAdminUnlocked(false);
       setActivePolyline("");
-      setPeerLocation(null);
+      setPeerLocation(null); setActiveRideMeta(null); setDriverRouteInfo(null); prevPeerPosRef.current = null; lastFitKeyRef.current = "";
       setSessionBanner(detail?.message || "Selecciona tu perfil guardado para continuar.");
     };
 
@@ -292,7 +292,7 @@ export function App() {
         setUser(cached.user);
         setDestination(null);
         setActivePolyline("");
-        setPeerLocation(null);
+        setPeerLocation(null); setActiveRideMeta(null); setDriverRouteInfo(null); prevPeerPosRef.current = null; lastFitKeyRef.current = "";
         void api
           .switchRole(targetRole)
           .then(async (sw) => {
@@ -319,7 +319,7 @@ export function App() {
       setUser(me.user);
       setDestination(null);
       setActivePolyline("");
-      setPeerLocation(null);
+      setPeerLocation(null); setActiveRideMeta(null); setDriverRouteInfo(null); prevPeerPosRef.current = null; lastFitKeyRef.current = "";
       showToast(
         targetRole === "driver" ? "🚘" : "🙋",
         targetRole === "driver" ? "Modo Conductor activo" : "Modo Pasajero activo",
@@ -616,7 +616,7 @@ export function App() {
       leafletMapRef.current = null;
       layersRef.current = {};
     };
-  }, [showMap]);
+  }, [showMap]); useEffect(() => { if (!peerLocation || activeRideMeta?.status !== "accepted") { setDriverRouteInfo(null); return; } const pickup = activeRideMeta.origin || { lat: origin.lat, lng: origin.lng }; const distM = haversineMeters(peerLocation, pickup); const fallback = { coords: [[peerLocation.lat, peerLocation.lng], [pickup.lat, pickup.lng]] as Array<[number, number]>, distanceMeters: distM, durationMinutes: estimateEtaMinutes(distM), isRoadRoute: false }; if (distM <= 60) { setDriverRouteInfo(fallback); return; } const last = lastOsrmFetchRef.current; const moved = last.at === 0 ? Infinity : haversineMeters(peerLocation, { lat: last.lat, lng: last.lng }); if (Date.now() - last.at < 8000 && moved < 35) return; setDriverRouteInfo((prev) => prev?.isRoadRoute ? prev : fallback); lastOsrmFetchRef.current = { at: Date.now(), lat: peerLocation.lat, lng: peerLocation.lng }; let cancelled = false; const url = `https://router.project-osrm.org/route/v1/driving/${peerLocation.lng},${peerLocation.lat};${pickup.lng},${pickup.lat}?overview=full&geometries=geojson`; fetch(url).then((r) => (r.ok ? r.json() : null)).then((data) => { if (cancelled) return; const route = data?.routes?.[0]; const coords = route?.geometry?.coordinates; if (Array.isArray(coords) && coords.length >= 2) { setDriverRouteInfo({ coords: coords.map((c: [number, number]) => [c[1], c[0]] as [number, number]), distanceMeters: Number(route.distance) || distM, durationMinutes: Math.max(1, Math.round((Number(route.duration) || 60) / 60)), isRoadRoute: true }); } else { setDriverRouteInfo(fallback); } }).catch(() => { if (!cancelled) setDriverRouteInfo(fallback); }); return () => { cancelled = true; }; }, [peerLocation?.lat, peerLocation?.lng, activeRideMeta?.status, activeRideMeta?.origin?.lat, activeRideMeta?.origin?.lng, origin.lat, origin.lng]);
 
   useEffect(() => {
     const L = (window as any).L;
@@ -673,16 +673,16 @@ export function App() {
       layers.peer = null;
     }
     if (peerLocation) {
-      layers.peer = L.circleMarker([peerLocation.lat, peerLocation.lng], {
+      const prevPeer = prevPeerPosRef.current; if (prevPeer && haversineMeters(prevPeer, peerLocation) > 3) { peerBearingRef.current = computeBearingDeg(prevPeer, peerLocation); } prevPeerPosRef.current = { lat: peerLocation.lat, lng: peerLocation.lng }; const pickupPt = activeRideMeta?.origin || { lat: origin.lat, lng: origin.lng }; const destPt = activeRideMeta?.destination || destination; const isAccepted = activeRideMeta?.status === "accepted"; const isInProgress = activeRideMeta?.status === "in_progress"; let etaLabel = "🚘 Chofí en vivo"; let arrivedCls = ""; if (isAccepted) { const distM = driverRouteInfo?.distanceMeters ?? haversineMeters(peerLocation, pickupPt); const arrived = Boolean(activeRideMeta?.driver_arrived_at) || distM <= 60; if (arrived) { etaLabel = "🚘 ¡Tu Chofí llegó!"; arrivedCls = " arrived"; } else { const mins = driverRouteInfo?.durationMinutes ?? estimateEtaMinutes(distM); etaLabel = `🚘 ${mins} min · ${(distM / 1000).toFixed(1)} km`; } } else if (isInProgress && destPt) { const distM = haversineMeters(peerLocation, destPt); const mins = estimateEtaMinutes(distM); etaLabel = `🚘 ${mins} min al destino`; } layers.peer = L.marker([peerLocation.lat, peerLocation.lng], { icon: L.divIcon({ className: "chofiCarMarker", html: `<div class="chofiCarWrap"><div class="chofiEtaLabel${arrivedCls}">${etaLabel}</div><div class="chofiCarBadge"><div class="chofiCarRotor" style="transform:rotate(${Math.round(peerBearingRef.current)}deg)"><svg viewBox="0 0 24 24" width="22" height="22" fill="none"><path d="M12 2L16.5 7.5H14V19C14 20.1 13.1 21 12 21C10.9 21 10 20.1 10 19V7.5H7.5L12 2Z" fill="#059669"/><circle cx="12" cy="14" r="2" fill="#ffffff"/></svg></div></div></div>`, iconSize: [44, 44], iconAnchor: [22, 22] }), zIndexOffset: 900 /*
         radius: 8,
         color: "#ffffff",
         weight: 2.5,
         fillColor: "#10b981",
-        fillOpacity: 1
+        fillOpacity: 1 */
       }).addTo(map);
     }
 
-    ["polyOuter", "polyInner"].forEach((k) => {
+    ["driverRouteOuter", "driverRouteInner"].forEach((k) => { if (layers[k]) { map.removeLayer(layers[k]); layers[k] = null; } }); if (activeRideMeta?.status === "accepted" && driverRouteInfo && driverRouteInfo.coords.length >= 2) { layers.driverRouteOuter = L.polyline(driverRouteInfo.coords, { color: "#065f46", weight: 7, opacity: driverRouteInfo.isRoadRoute ? 0.85 : 0.45, dashArray: driverRouteInfo.isRoadRoute ? undefined : "8 10" }).addTo(map); layers.driverRouteInner = L.polyline(driverRouteInfo.coords, { color: "#10b981", weight: 4, opacity: 1, dashArray: driverRouteInfo.isRoadRoute ? undefined : "8 10" }).addTo(map); const fitKey = "accepted:" + (driverRouteInfo.isRoadRoute ? "osrm" : "haversine"); if (lastFitKeyRef.current !== fitKey) { map.fitBounds(layers.driverRouteOuter.getBounds(), { padding: [36, 36] }); lastFitKeyRef.current = fitKey; } } ["polyOuter", "polyInner"].forEach((k) => {
       if (layers[k]) {
         map.removeLayer(layers[k]);
         layers[k] = null;
@@ -701,7 +701,7 @@ export function App() {
           weight: 4,
           opacity: 1
         }).addTo(map);
-        map.fitBounds(layers.polyOuter.getBounds(), { padding: [26, 26] });
+        const polyFitKey = `${activeRideMeta?.status || "quote"}:${activePolyline.length}`; if (activeRideMeta?.status !== "accepted" && lastFitKeyRef.current !== polyFitKey) { map.fitBounds(layers.polyOuter.getBounds(), { padding: [26, 26] }); lastFitKeyRef.current = polyFitKey; }
       }
     }
   }, [
@@ -714,7 +714,7 @@ export function App() {
     destination?.lng,
     activePolyline,
     peerLocation?.lat,
-    peerLocation?.lng
+    peerLocation?.lng, activeRideMeta?.status, activeRideMeta?.driver_arrived_at, activeRideMeta?.origin?.lat, activeRideMeta?.origin?.lng, activeRideMeta?.destination?.lat, activeRideMeta?.destination?.lng, driverRouteInfo
   ]);
   const handleSaveVerifiedProfileSelfie = async (b64: string, livenessScore: number) => {
     setSavingProfilePhoto(true);
@@ -746,7 +746,7 @@ export function App() {
       setAdminUnlocked(false);
       setDestination(null);
       setActivePolyline("");
-      setPeerLocation(null);
+      setPeerLocation(null); setActiveRideMeta(null); setDriverRouteInfo(null); prevPeerPosRef.current = null; lastFitKeyRef.current = "";
     };
     const activeJwt = getActiveSession();
     if (activeJwt) {
@@ -933,7 +933,7 @@ export function App() {
       ) : (
         <>
           <div className="mapCard">
-            <div ref={mapContainerRef} className="mapCanvas" />
+            <div ref={mapContainerRef} className="mapCanvas" /> {peerLocation && (<button type="button" className="mapCenterChofiBtn" onClick={() => { leafletMapRef.current?.setView([peerLocation.lat, peerLocation.lng], 16); }}>🚘 Centrar en tu Chofí</button>)}
             {originMenuOpen && (
               <div
                 className="originMenuPopup"
@@ -1105,7 +1105,7 @@ export function App() {
               originConfirmed={originConfirmed}
               gpsStatus={gpsStatus}
               mapPickTarget={mapPickTarget}
-              onChangeMapPickTarget={setMapPickTarget}
+              onChangeMapPickTarget={setMapPickTarget} onActiveRideMetaChange={setActiveRideMeta}
               onSetOrigin={(pt) => {
                 setOrigin(pt);
                 setOriginConfirmed(true);
